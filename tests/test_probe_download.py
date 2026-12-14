@@ -58,15 +58,18 @@ def test_local_file_window(clip_30fps, tmp_path):
 # S2: one Reel, one TikTok, one YouTube link with a timestamp, one broken link.
 @live
 @pytest.mark.parametrize("url", [
-    "https://www.instagram.com/reel/Chunk8-jurw/",
-    "https://www.tiktok.com/@bellapoarch/video/6862153058223197445",
+    "https://www.instagram.com/reel/CDUMkliABpa/",
+    # Some TikTok posts are blocked by region ("Your IP address is blocked"); this one isn't.
+    "https://www.tiktok.com/@cookierun_dev/video/7039716639834656002",
 ])
 def test_s2_short_videos_download_whole(url, tmp_path):
     info = probe(url)
     assert choose_mode(info) == "whole"
     d = download(url, tmp_path)
     _, duration, audio = _stream(d.video_1080)
-    assert abs(duration - info.duration) < 1.5 and audio
+    # Instagram often leaves duration out of its metadata.
+    assert (abs(duration - info.duration) < 1.5) if info.duration else duration > 1
+    assert audio
     assert _stream(d.video_720)[0] <= 720
 
 
