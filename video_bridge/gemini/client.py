@@ -3,8 +3,10 @@
 import json
 import logging
 import os
+import subprocess
+import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -54,6 +56,8 @@ class Result:
     prompt_tokens: int
     output_tokens: int
     seconds: float
+    # Attempts that failed before this answer, e.g. "gemini-4-hydrogen: 429 RESOURCE_EXHAUSTED".
+    failures: list[str] = field(default_factory=list)
 
 
 def api_key() -> str | None:
@@ -90,14 +94,15 @@ class Gemini:
         except errors.APIError:
             pass  # Files expire on their own after 48 hours.
 
-    def generate(self, video: types.Part, prompt: str, schema: type[BaseModel] = Breakdown) -> Result:
+    def generate(self, video: types.Part, prompt: str, schema: type[BaseModel] = Breakdown,
+                 times: str = prompts.TIMES) -> Result:
         """One request, with model fallback. Returns the parsed JSON."""
         config = types.GenerateContentConfig(
             response_mime_type="application/json",
             response_schema=schema,
             http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_S * 1000),
         )
-        contents = types.Content(role="user", parts=[video, types.Part(text=prompts.build(prompt))])
+        contents = types.Content(role="user", parts=[video, types.Part(text=prompts.build(prompt, times))])
         failures = []
         for round_ in range(2):
             if round_:
@@ -126,7 +131,7 @@ class Gemini:
                     data = _parse(r, schema)
                     u = r.usage_metadata
                     res = Result(data, model, u.prompt_token_count or 0, u.candidates_token_count or 0,
-                                 round(time.time() - t0, 1))
+                                 round(time.time() - t0, 1), failures)
                     self.calls.append({"model": model, "ok": True, "prompt_tokens": res.prompt_tokens,
                                        "output_tokens": res.output_tokens, "seconds": res.seconds})
                     return res
@@ -142,6 +147,35 @@ class Gemini:
         finally:
             self.delete(f)
         return _save(res, offset, Path(out_dir) / "gemini_pass1.json", fps=fps)
+
+    def pass1_youtube(self, url: str, out_dir: Path, start: float | None = None, end: float | None = None,
+                      fps: float = 1.0) -> dict:
+        """Pass 1 straight from a public YouTube link, so it can run while our own download is going."""
+        res = self.generate(youtube_part(url, start, end, fps), prompts.PASS1, times=prompts.TIMES_FULL_VIDEO)
+        # Asked for full-video times; if the answer clearly counts from the clip start instead, shift it.
+        offset = start if start and _looks_clip_relative(res.data, start, end) else 0.0
+        return _save(res, offset, Path(out_dir) / "gemini_pass1.json", fps=fps, source="youtube link")
+
+    def audio_youtube(self, url: str, out_dir: Path, start: float | None = None, end: float | None = None) -> dict:
+        """Audio-only pass straight from a public YouTube link."""
+        prompt = prompts.AUDIO + " Listen to the soundtrack only; ignore the picture."
+        res = self.generate(youtube_part(url, start, end, fps=0.2), prompt, times=prompts.TIMES_FULL_VIDEO)
+        offset = start if start and _looks_clip_relative(res.data, start, end) else 0.0
+        return _save(res, offset, Path(out_dir) / "gemini_audio.json", source="youtube link")
+
+    def audio(self, video: Path, out_dir: Path, offset: float = 0.0) -> dict:
+        """Audio-only pass: every layer, when it enters and leaves, and what it does for the mood."""
+        with tempfile.TemporaryDirectory() as tmp:
+            track = Path(tmp, "audio.m4a")
+            subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(video), "-vn", "-c:a", "aac", "-b:a", "160k",
+                            str(track)], check=True)
+            f = self.upload(track)
+        try:
+            res = self.generate(types.Part(file_data=types.FileData(file_uri=f.uri, mime_type=f.mime_type)),
+                                prompts.AUDIO)
+        finally:
+            self.delete(f)
+        return _save(res, offset, Path(out_dir) / "gemini_audio.json")
 
 
 def youtube_part(url: str, start: float | None = None, end: float | None = None, fps: float = 1.0) -> types.Part:
@@ -159,6 +193,13 @@ def shift_times(data: dict, offset: float) -> dict:
     return data
 
 
+def _looks_clip_relative(data, start, end):
+    times = [c["t"] for c in data.get("cues", [])]
+    if not times:
+        return False
+    return min(times) < start - 1 and (end is None or max(times) <= end - start + 1)
+
+
 def _parse(r, schema):
     if r.parsed is not None:
         return r.parsed.model_dump(mode="json") if isinstance(r.parsed, BaseModel) else r.parsed
@@ -168,7 +209,7 @@ def _parse(r, schema):
 def _save(res: Result, offset: float, path: Path, **extra) -> dict:
     data = shift_times(res.data, offset)
     data["meta"] = {"model": res.model, "prompt_tokens": res.prompt_tokens, "output_tokens": res.output_tokens,
-                    "seconds": res.seconds, "offset": offset, **extra}
+                    "seconds": res.seconds, "offset": offset, "failed_first": res.failures, **extra}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
     return data

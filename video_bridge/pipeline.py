@@ -1,0 +1,176 @@
+"""The full analyze() run: probe, download, then Gemini and the PC side at the same time, then merge."""
+
+import json
+import tempfile
+import time
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from pathlib import Path
+
+from video_bridge import merge, modes
+from video_bridge.download import NeedLocalFile, download
+from video_bridge.probe import choose_mode, parse_time, probe
+
+# Longer than this with no start/end: read chapters (and later the transcript) first, then pick windows.
+MAX_WHOLE_S = 600
+
+FILE_NOTES = {
+    "cue_sheet.json": "Start here. One timeline: each line is perceived (Gemini), measured (PC) or perceived + measured.",
+    "gemini_pass1.json": "Gemini watching the video: what's on screen, motion, easing, VFX, transitions, sync.",
+    "gemini_audio.json": "Gemini listening only: every sound layer, when it enters and leaves, mood.",
+    "beats.json": "BPM, every beat time and every onset (hit) with its strength 0-1.",
+    "loudness.json": "Loudness in dBFS every 0.1 s.",
+    "scenes.json": "Scene cuts.",
+    "motion.json": "Motion speed over time, spikes (fast moves; 'major' ones are close-up candidates) and cuts.",
+    "frames/": "Contact sheets: numbered, timestamped thumbnails. overview_index.json lists every frame.",
+    "run.json": "How the run went: mode, timings, warnings.",
+}
+
+
+def analyze(source: str, request: str = "", start=None, end=None, local: bool = False,
+            out_dir: Path | None = None) -> dict:
+    t0 = time.time()
+    start, end = parse_time(start), parse_time(end)
+    out = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="video_bridge_"))
+    out.mkdir(parents=True, exist_ok=True)
+    mode, why = modes.choose(local)
+    run = {"source": source, "request": request, "mode": mode, "mode_reason": why, "steps": {}, "warnings": []}
+
+    info = probe(source)
+    run["title"], run["duration"] = info.title, info.duration
+    if choose_mode(info, start, end) == "scan" and info.duration > MAX_WHOLE_S:
+        return {"status": "choose_window", "folder": str(out), "title": info.title, "duration": info.duration,
+                "chapters": info.chapters, "message": "Long video and no time given. Pick start and end "
+                "(from the chapters, or ask the user) and call analyze again."}
+
+    with ThreadPoolExecutor(max_workers=3) as gemini_pool:
+        gem = {}
+        if mode == modes.FULL and info.platform == "youtube":
+            # Gemini can read a public YouTube link itself, so both calls start before our download finishes.
+            gem["pass1"] = gemini_pool.submit(_timed, _pass1_youtube, info.source, out, start, end)
+            gem["audio"] = gemini_pool.submit(_timed, _audio_youtube, info.source, out, start, end)
+
+        try:
+            t = time.time()
+            got = download(source, out / "media", start, end)
+            run["steps"]["download"] = round(time.time() - t, 1)
+            run["download"] = {"method": got.method, "offset": got.offset}
+        except NeedLocalFile as e:
+            for f in gem.values():
+                f.cancel()
+            return {"status": "need_file", "folder": str(out), "message": str(e)}
+
+        if mode == modes.FULL and not gem:
+            gem["pass1"] = gemini_pool.submit(_timed, _pass1_upload, got.video_720, out, got.offset)
+            gem["audio"] = gemini_pool.submit(_timed, _audio, got.video_720, out, got.offset)
+
+        # The PC side runs in separate processes so the measuring jobs really run side by side.
+        dur = info.duration or 60
+        with ProcessPoolExecutor(max_workers=4) as pc:
+            local_jobs = {
+                "beats": pc.submit(_timed, _beats, got.video_1080, out, got.offset),
+                "scenes": pc.submit(_timed, _scenes, got.video_720, out, got.offset),
+                "motion": pc.submit(_timed, _motion, got.video_720, out, got.offset),
+                "frames": pc.submit(_timed, _overview, got.video_1080, out, got.offset, dur),
+            }
+            for name, f in local_jobs.items():
+                _collect(name, f, run)
+
+        uploads = {"pass1": _pass1_upload, "audio": _audio}
+        for name, f in gem.items():
+            if not _collect(f"gemini_{name}", f, run) and info.platform == "youtube":
+                # The direct link failed (private, age-gated...): upload our own copy instead.
+                retry = gemini_pool.submit(_timed, uploads[name], got.video_720, out, got.offset)
+                if _collect(f"gemini_{name}", retry, run):
+                    run["warnings"].append(f"gemini_{name}: the YouTube link didn't work, so the downloaded copy was used")
+
+    sheet = merge.merge(out)
+    run["steps"]["total"] = round(time.time() - t0, 1)
+    (out / "mode.txt").write_text(mode)
+    (out / "run.json").write_text(json.dumps(run, indent=1))
+    _manifest(out, run)
+    return {"status": "ok", "folder": str(out), "mode": mode, "bpm": sheet["bpm"], "labels": sheet["labels"],
+            "seconds": run["steps"], "warnings": run["warnings"],
+            "note": modes.LOCAL_ONLY_NOTE if mode == modes.LOCAL_ONLY else None}
+
+
+def _collect(name, future, run) -> bool:
+    try:
+        seconds, summary = future.result()
+        run["steps"][name] = seconds
+        if summary:
+            run[name] = summary
+        return True
+    except Exception as e:  # noqa: BLE001 - one failed side mustn't sink the rest
+        run["warnings"].append(f"{name} failed: {type(e).__name__}: {str(e)[:300]}")
+        return False
+
+
+def _timed(fn, *args):
+    t = time.time()
+    summary = fn(*args)
+    return round(time.time() - t, 1), summary
+
+
+# Top-level so worker processes can import them.
+
+def _beats(video, out, offset):
+    from video_bridge.local.beats import measure
+    s = measure(video, out, offset)
+    return {"bpm": s["bpm"], "alt_bpm": s["alt_bpm"], "onsets": s["onsets"]}
+
+
+def _scenes(video, out, offset):
+    from video_bridge.local.scenes import write_scenes
+    return {"scenes": len(write_scenes(video, out, offset))}
+
+
+def _motion(video, out, offset):
+    from video_bridge.local.motion import write_motion
+    d = write_motion(video, out, offset)
+    return {"spikes": len(d["spikes"]), "major": sum(s["major"] for s in d["spikes"])}
+
+
+def _overview(video, out, offset, duration):
+    from video_bridge.local.frames import contact_sheets
+    fps = 1.0 if duration <= 120 else 0.5 if duration <= 600 else 0.2
+    idx = contact_sheets(video, out / "frames", fps=fps, offset=offset, prefix="overview")
+    return {"frames": len(idx["frames"]), "sheets": len(idx["sheets"]), "fps": fps}
+
+
+def _pass1_youtube(url, out, start, end):
+    from video_bridge.gemini.client import Gemini
+    g = Gemini()
+    d = g.pass1_youtube(url, out, start, end)
+    return {"cues": len(d["cues"]), **d["meta"]}
+
+
+def _pass1_upload(video, out, offset):
+    from video_bridge.gemini.client import Gemini
+    d = Gemini().pass1(video, out, offset)
+    return {"cues": len(d["cues"]), **d["meta"]}
+
+
+def _audio_youtube(url, out, start, end):
+    from video_bridge.gemini.client import Gemini
+    d = Gemini().audio_youtube(url, out, start, end)
+    return {"cues": len(d["cues"]), **d["meta"]}
+
+
+def _audio(video, out, offset):
+    from video_bridge.gemini.client import Gemini
+    d = Gemini().audio(video, out, offset)
+    return {"cues": len(d["cues"]), **d["meta"]}
+
+
+def _manifest(out, run):
+    lines = [f"# {run.get('title') or run['source']}", "",
+             f"Mode: **{run['mode']}** ({run['mode_reason']}). Request: {run['request'] or '(none)'}", ""]
+    if run["mode"] == modes.LOCAL_ONLY:
+        lines += [modes.LOCAL_ONLY_NOTE, ""]
+    if run["warnings"]:
+        lines += ["Warnings:", *[f"- {w}" for w in run["warnings"]], ""]
+    lines += ["All times are seconds in the original video's time.", "", "| File | What it is |", "| --- | --- |"]
+    for name, note in FILE_NOTES.items():
+        if (out / name.rstrip("/")).exists():
+            lines.append(f"| `{name}` | {note} |")
+    (out / "MANIFEST.md").write_text("\n".join(lines) + "\n", encoding="utf-8")

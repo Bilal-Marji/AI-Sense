@@ -5,6 +5,9 @@ EVIDENCE = "For each item, give a confidence (high, medium, low) and say what yo
 TIMES = ("Give every time in seconds from the start of this clip, as a number (84.2, not 1:24.2). "
          "Leave visual_link or sound_link empty when there is no link.")
 
+TIMES_FULL_VIDEO = ("Give every time in seconds on the full video's own timeline, counted from 0:00 of the whole "
+                    "video, as a number (84.2, not 1:24.2). Leave visual_link or sound_link empty when there is no link.")
+
 PASS1 = (
     "You are a technical director breaking down a reference video so another AI can rebuild its techniques. "
     "For every moment that matters, give the timestamp and describe: what is on screen, the motion and its easing "
@@ -24,5 +27,5 @@ CLOSEUP = (
 )
 
 
-def build(prompt: str) -> str:
-    return f"{prompt}\n\n{EVIDENCE}\n{TIMES}"
+def build(prompt: str, times: str = TIMES) -> str:
+    return f"{prompt}\n\n{EVIDENCE}\n{times}"
