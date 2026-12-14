@@ -64,27 +64,40 @@ def download(source: str, out_dir: Path, start: float | None = None, end: float 
     return Downloaded(path, _make_720(ffmpeg, path, out_dir), start or 0.0, method, attempts)
 
 
-def _fetch(url, out_dir, start, end, attempts):
+def download_audio(source: str, out_dir: Path) -> Path:
+    """Just the sound of the whole video (small and quick), e.g. to transcribe a long video before picking windows."""
+    if is_local(source):
+        return Path(source).expanduser()
+    out_dir = Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    attempts: list[str] = []
+    path, _ = _fetch(source, out_dir, None, None, attempts, audio=True)
+    if path is None:
+        raise NeedLocalFile(f"I couldn't download the audio of {source}. Tried: " + "; ".join(attempts))
+    return path
+
+
+def _fetch(url, out_dir, start, end, attempts, audio=False):
     global _updated
     routes = [("yt-dlp", None)]
     if cookie_file := os.environ.get("VIDEO_BRIDGE_COOKIES"):
         routes.append(("yt-dlp with cookies.txt", Path(cookie_file)))
     routes += [(f"yt-dlp with {b} cookies", b) for b in _browsers()]
     for name, browser in routes:
-        path, err = _ytdlp(url, out_dir, start, end, browser)
+        path, err = _ytdlp(url, out_dir, start, end, browser, audio)
         if path is None and not _updated:
             # Sites break yt-dlp often, so update once and retry before moving down the list.
             _updated = True
             attempts.append(f"{name}: {err} (updating yt-dlp and retrying)")
             _update_ytdlp()
-            path, err = _ytdlp(url, out_dir, start, end, browser)
+            path, err = _ytdlp(url, out_dir, start, end, browser, audio)
         if path:
             attempts.append(f"{name}: ok")
             return path, name
         attempts.append(f"{name}: {err}")
 
     cobalt = os.environ.get("COBALT_URL")
-    if cobalt:
+    if cobalt and not audio:
         try:
             path = _cobalt(cobalt, url, out_dir)
             attempts.append("cobalt: ok")
@@ -96,12 +109,13 @@ def _fetch(url, out_dir, start, end, attempts):
     return None, None
 
 
-def _ytdlp(url, out_dir, start, end, browser: str | Path | None):
-    for old in out_dir.glob("source_1080.*"):
+def _ytdlp(url, out_dir, start, end, browser: str | Path | None, audio=False):
+    name = "audio" if audio else "source_1080"
+    for old in out_dir.glob(f"{name}.*"):
         old.unlink()
     cmd = [sys.executable, "-m", "yt_dlp", url, "--no-playlist", "--quiet", "--no-warnings", "--no-progress",
-           "-f", FORMAT, "--merge-output-format", "mp4", "-o", str(out_dir / "source_1080.%(ext)s"),
-           "--print", "after_move:filepath"]
+           "-o", str(out_dir / f"{name}.%(ext)s"), "--print", "after_move:filepath"]
+    cmd += ["-f", "ba/b"] if audio else ["-f", FORMAT, "--merge-output-format", "mp4"]
     if start is not None:
         cmd += ["--download-sections", f"*{start}-{end}", "--force-keyframes-at-cuts"]
     if isinstance(browser, Path):

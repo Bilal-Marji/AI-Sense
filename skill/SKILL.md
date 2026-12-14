@@ -24,7 +24,7 @@ It takes one to a few minutes, so tell the user you're watching it, then wait.
 ### What analyze can return
 
 - `"status": "ok"`: read the folder (next section).
-- `"status": "choose_window"`: the video is long. If the request already says which part, call again with `start`/`end`. Otherwise show the user the chapters it lists and ask which part they want.
+- `"status": "choose_window"`: the video is long and no time was given. It returns the chapters and, when the video has speech, `transcript.json` (everything said, with times). Use them to find the part the request is about and call again with `start`/`end` (a few minutes at most). If it's still unclear which part they mean, show the user the likely options and ask.
 - `"status": "need_file"`: the site blocked the download. Ask the user to download the video and give you the file path, then analyze that.
 - `warnings`: pass on anything that matters, such as a Gemini pass that failed and leaves part of the picture missing.
 
@@ -39,7 +39,7 @@ Read in this order, and stop when you have enough:
    - `perceived + measured`: Gemini's description snapped to a measured time. These are the most trustworthy lines.
    - `bpm` and `summary` (Gemini's description of the picture and the sound) sit at the top.
 3. `frames/`: contact sheets of numbered, timestamped thumbnails. Look at them when the question is visual.
-4. The detail files, only when needed: `beats.json` (every beat and hit, with strength), `motion.json` (camera and object motion, cuts), `scenes.json`, `loudness.json`, `closeups.json` and `gemini_closeup.json` (24 fps close-ups of the fastest moments).
+4. The detail files, only when needed: `transcript.json` (what is said, with word times; in tutorials its `steps` are the spoken instructions), `beats.json` (every beat and hit, with strength), `motion.json` (camera and object motion, cuts), `scenes.json`, `loudness.json`, `closeups.json` and `gemini_closeup.json` (24 fps close-ups of the fastest moments).
 
 All times everywhere are seconds in the **original** video, even when only a window was analyzed. Quote them as m:ss to the user.
 

@@ -15,6 +15,7 @@ WINDOW_BEFORE_S = 0.5
 WINDOW_AFTER_S = 1.5
 MAX_WINDOW_S = 3.0
 MAX_WINDOWS = 8
+MAX_SPOKEN_STEPS = 4
 CLOSEUP_FPS = 24
 # Gemini answers this far outside a window are treated as being about something else.
 WINDOW_SLACK_S = 0.25
@@ -42,12 +43,15 @@ class Folder:
 
 
 def pick_moments(folder: Folder, user_times: list[float] = ()) -> list[tuple[float, float, str]]:
-    """Close-up windows, most important first: the user's times, Gemini's too-fast flags,
-    major motion spikes, then the biggest hits. Overlapping windows are joined."""
+    """Close-up windows, most important first: the user's times, Gemini's too-fast flags, spoken steps
+    (at most MAX_SPOKEN_STEPS), major motion spikes, then the biggest hits. Overlapping windows are joined."""
     found = [(t, "user timestamp") for t in user_times]
     for cue in (folder.load("gemini_pass1.json") or {}).get("cues", []):
         if cue.get("too_fast"):
             found.append((cue["t"], "Gemini: too fast to judge"))
+    # Spoken steps in a tutorial ("click the add menu"): the action is usually on screen right then.
+    found += [(st["t"], f"spoken step: {st['text'][:60]}") for st in
+              (folder.load("transcript.json") or {}).get("steps", [])[:MAX_SPOKEN_STEPS]]
     found += [(s["t"], "major motion spike") for s in (folder.load("motion.json") or {}).get("spikes", []) if s.get("major")]
     onsets = sorted((folder.load("beats.json") or {}).get("onsets", []), key=lambda o: -o["strength"])
     found += [(o["t"], "big hit") for o in onsets[:3] if o["strength"] >= merge.BIG_ONSET]

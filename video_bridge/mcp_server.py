@@ -22,7 +22,9 @@ server = MCPServer("video-bridge", instructions=INSTRUCTIONS)
 # Analysis folders are temporary; ones older than this are deleted when the server starts.
 KEEP_FOLDERS_S = 2 * 24 * 3600
 MAX_INLINE_SHEETS = 6
-_last_folder: str | None = None
+# The last analyzed folder, kept on disk so frames()/ask_gemini() still work after the server restarts.
+STATE_DIR = Path.home() / ".video-bridge"
+LAST_FOLDER = STATE_DIR / "last_folder.txt"
 
 
 @server.tool()
@@ -38,11 +40,11 @@ def analyze(source: str, request: str = "", start: str | None = None, end: str |
 
     Takes one to several minutes. Returns the output folder: read MANIFEST.md, then cue_sheet.json, then frames.
     """
-    global _last_folder
     from video_bridge.pipeline import analyze as run
     res = run(source, request, start, end, local=local, moments=moments or [])
-    if res.get("folder"):
-        _last_folder = res["folder"]
+    if res["status"] == "ok":
+        STATE_DIR.mkdir(exist_ok=True)
+        LAST_FOLDER.write_text(res["folder"], encoding="utf-8")
     if res["status"] == "ok":
         res["read_first"] = [str(Path(res["folder"]) / "MANIFEST.md"), str(Path(res["folder"]) / "cue_sheet.json")]
         sheet = json.loads((Path(res["folder"]) / "cue_sheet.json").read_text(encoding="utf-8"))
@@ -97,9 +99,9 @@ def doctor(test_call: bool = True) -> str:
 
 
 def _folder(folder):
-    f = folder or _last_folder
-    if not f:
-        raise ValueError("No video analyzed yet in this session. Call analyze() first, or pass folder=.")
+    f = folder or (LAST_FOLDER.read_text(encoding="utf-8").strip() if LAST_FOLDER.exists() else None)
+    if not f or not (Path(f) / "run.json").exists():
+        raise ValueError("No analyzed video found (or its folder was cleaned up). Call analyze() first, or pass folder=.")
     return f
 
 

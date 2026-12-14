@@ -7,10 +7,10 @@ from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 from video_bridge import closeup, merge, modes
-from video_bridge.download import NeedLocalFile, download
+from video_bridge.download import NeedLocalFile, download, download_audio
 from video_bridge.probe import choose_mode, parse_time, probe
 
-# Longer than this with no start/end: read chapters (and later the transcript) first, then pick windows.
+# Longer than this with no start/end: return chapters and the transcript so Claude (or the user) picks windows.
 MAX_WHOLE_S = 600
 
 FILE_NOTES = {
@@ -20,6 +20,7 @@ FILE_NOTES = {
     "beats.json": "BPM, every beat time and every onset (hit) with its strength 0-1.",
     "loudness.json": "Loudness in dBFS every 0.1 s.",
     "scenes.json": "Scene cuts.",
+    "transcript.json": "What is said, with segment and word times; 'steps' are spoken instructions (close-up moments).",
     "motion.json": "Motion speed over time, spikes (fast moves; 'major' ones are close-up candidates) and cuts.",
     "frames/": "Contact sheets: numbered, timestamped thumbnails. overview_index.json lists every frame.",
     "closeups.json": "Close-up windows: why each was picked, every frame (frames/closeups/) and motion tracking.",
@@ -42,9 +43,7 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
     info = probe(source)
     run["title"], run["duration"] = info.title, info.duration
     if choose_mode(info, start, end) == "scan" and info.duration > MAX_WHOLE_S:
-        return {"status": "choose_window", "folder": str(out), "title": info.title, "duration": info.duration,
-                "chapters": info.chapters, "message": "Long video and no time given. Pick start and end "
-                "(from the chapters, or ask the user) and call analyze again."}
+        return _choose_window(info, out)
 
     with ThreadPoolExecutor(max_workers=3) as gemini_pool:
         gem = {}
@@ -70,8 +69,10 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
 
         # The PC side runs in separate processes so the measuring jobs really run side by side.
         dur = info.duration or 60
-        with ProcessPoolExecutor(max_workers=4) as pc:
+        with ProcessPoolExecutor(max_workers=5) as pc:
             local_jobs = {
+                # Submitted first: on a CPU it's the slowest job.
+                "transcript": pc.submit(_timed, _transcript, got.video_1080, out, got.offset),
                 "beats": pc.submit(_timed, _beats, got.video_1080, out, got.offset),
                 "scenes": pc.submit(_timed, _scenes, got.video_720, out, got.offset),
                 "motion": pc.submit(_timed, _motion, got.video_720, out, got.offset),
@@ -108,6 +109,24 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
             "note": modes.LOCAL_ONLY_NOTE if mode == modes.LOCAL_ONLY else None}
 
 
+def _choose_window(info, out) -> dict:
+    """A long video with no time given: transcribe its audio so the right part can be picked by what's said."""
+    reply = {"status": "choose_window", "folder": str(out), "title": info.title, "duration": info.duration,
+             "chapters": info.chapters}
+    try:
+        t = time.time()
+        audio = download_audio(info.source, out / "media")
+        data = _transcript(audio, out, 0.0)
+        reply["transcript"] = str(out / "transcript.json")
+        reply["transcript_seconds"] = round(time.time() - t, 1)
+        reply["spoken_lines"] = data["lines"]
+    except Exception as e:  # noqa: BLE001 - chapters alone still help
+        reply["warning"] = f"no transcript: {type(e).__name__}: {str(e)[:200]}"
+    reply["message"] = ("Long video and no time given. Pick start and end (at most a few minutes) from the chapters "
+                        "and transcript.json, or ask the user, then call analyze again with them.")
+    return reply
+
+
 def _collect(name, future, run) -> bool:
     try:
         seconds, summary = future.result()
@@ -132,6 +151,12 @@ def _beats(video, out, offset):
     from video_bridge.local.beats import measure
     s = measure(video, out, offset)
     return {"bpm": s["bpm"], "alt_bpm": s["alt_bpm"], "onsets": s["onsets"]}
+
+
+def _transcript(media, out, offset):
+    from video_bridge.local.transcript import write_transcript
+    d = write_transcript(media, out, offset)
+    return {"lines": len(d["segments"]), "steps": len(d["steps"]), "model": d["model"], "language": d["language"]}
 
 
 def _scenes(video, out, offset):
