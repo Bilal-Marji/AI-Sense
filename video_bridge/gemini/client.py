@@ -1,5 +1,22 @@
 """Upload, poll ACTIVE, model fallback, 429 wait."""
 
+import json
+import logging
+import os
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+from google import genai
+from google.genai import errors, types
+from pydantic import BaseModel
+
+from video_bridge.gemini import prompts
+from video_bridge.gemini.schema import Breakdown
+
+log = logging.getLogger(__name__)
+
 # Tried in order. Move to the next model on 429 RESOURCE_EXHAUSTED or 503 UNAVAILABLE.
 MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
@@ -16,3 +33,142 @@ TOKENS_PER_SECOND = {1: 106, 24: 1850}
 # A request has hung for about 14 minutes, so every call needs a timeout.
 REQUEST_TIMEOUT_S = 180
 RETRY_WAIT_S = 62
+# 503 "high demand" often clears within seconds, so retry the same model a little first.
+RETRIES_ON_503 = 2
+WAIT_ON_503_S = 10
+ACTIVE_TIMEOUT_S = 600
+
+
+class NoKey(Exception):
+    """No GEMINI_API_KEY in .env or the environment."""
+
+
+class AllModelsBusy(Exception):
+    """Every model in MODELS failed, even after waiting."""
+
+
+@dataclass
+class Result:
+    data: dict
+    model: str
+    prompt_tokens: int
+    output_tokens: int
+    seconds: float
+
+
+def api_key() -> str | None:
+    load_dotenv()
+    key = os.environ.get("GEMINI_API_KEY", "").strip()
+    return key if key and key != "paste-yours-here" else None
+
+
+class Gemini:
+    def __init__(self, key: str | None = None, models: list[str] | None = None):
+        key = key or api_key()
+        if not key:
+            raise NoKey("No Gemini key. Paste one into .env as GEMINI_API_KEY=... (free from Google AI Studio).")
+        self.client = genai.Client(api_key=key)
+        self.models = models or MODELS
+        self.calls: list[dict] = []
+
+    def upload(self, path: Path) -> types.File:
+        """Upload a video and wait until Gemini can read it."""
+        f = self.client.files.upload(file=str(path))
+        deadline = time.time() + ACTIVE_TIMEOUT_S
+        while f.state.name != "ACTIVE":
+            if f.state.name == "FAILED":
+                raise RuntimeError(f"Gemini couldn't process {path.name}: {f.error}")
+            if time.time() > deadline:
+                raise TimeoutError(f"{path.name} wasn't ready after {ACTIVE_TIMEOUT_S} s")
+            time.sleep(2)
+            f = self.client.files.get(name=f.name)
+        return f
+
+    def delete(self, f: types.File) -> None:
+        try:
+            self.client.files.delete(name=f.name)
+        except errors.APIError:
+            pass  # Files expire on their own after 48 hours.
+
+    def generate(self, video: types.Part, prompt: str, schema: type[BaseModel] = Breakdown) -> Result:
+        """One request, with model fallback. Returns the parsed JSON."""
+        config = types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=schema,
+            http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_S * 1000),
+        )
+        contents = types.Content(role="user", parts=[video, types.Part(text=prompts.build(prompt))])
+        failures = []
+        for round_ in range(2):
+            if round_:
+                log.warning("All models busy; waiting %s s", RETRY_WAIT_S)
+                time.sleep(RETRY_WAIT_S)
+            for model in self.models:
+                for attempt in range(RETRIES_ON_503 + 1):
+                    t0 = time.time()
+                    try:
+                        r = self.client.models.generate_content(model=model, contents=contents, config=config)
+                    except errors.APIError as e:
+                        failures.append(f"{model}: {e.code} {e.status}")
+                        self.calls.append({"model": model, "ok": False, "error": e.code})
+                        if e.code == 503 and attempt < RETRIES_ON_503:
+                            time.sleep(WAIT_ON_503_S)
+                            continue
+                        if e.code in (429, 503):
+                            break
+                        raise
+                    except Exception as e:  # noqa: BLE001 - timeouts come from the HTTP layer
+                        if "timeout" not in type(e).__name__.lower() and "timed out" not in str(e).lower():
+                            raise
+                        failures.append(f"{model}: timed out after {REQUEST_TIMEOUT_S} s")
+                        self.calls.append({"model": model, "ok": False, "error": "timeout"})
+                        break
+                    data = _parse(r, schema)
+                    u = r.usage_metadata
+                    res = Result(data, model, u.prompt_token_count or 0, u.candidates_token_count or 0,
+                                 round(time.time() - t0, 1))
+                    self.calls.append({"model": model, "ok": True, "prompt_tokens": res.prompt_tokens,
+                                       "output_tokens": res.output_tokens, "seconds": res.seconds})
+                    return res
+        raise AllModelsBusy("Gemini is busy or out of free quota on every model:\n  " + "\n  ".join(failures))
+
+    def pass1(self, video: Path, out_dir: Path, offset: float = 0.0, fps: float = 1.0) -> dict:
+        """Big-picture pass over a whole clip. Writes gemini_pass1.json in original-video time."""
+        f = self.upload(video)
+        try:
+            part = types.Part(file_data=types.FileData(file_uri=f.uri, mime_type=f.mime_type),
+                              video_metadata=types.VideoMetadata(fps=fps))
+            res = self.generate(part, prompts.PASS1)
+        finally:
+            self.delete(f)
+        return _save(res, offset, Path(out_dir) / "gemini_pass1.json", fps=fps)
+
+
+def youtube_part(url: str, start: float | None = None, end: float | None = None, fps: float = 1.0) -> types.Part:
+    """Gemini reads a public YouTube link itself, so it can start before our own download ends."""
+    meta = types.VideoMetadata(fps=fps, start_offset=f"{start}s" if start is not None else None,
+                               end_offset=f"{end}s" if end is not None else None)
+    return types.Part(file_data=types.FileData(file_uri=url), video_metadata=meta)
+
+
+def shift_times(data: dict, offset: float) -> dict:
+    """Clip time -> original-video time."""
+    for cue in data.get("cues", []):
+        for k in ("t", "t_end"):
+            cue[k] = round(float(cue[k]) + offset, 3)
+    return data
+
+
+def _parse(r, schema):
+    if r.parsed is not None:
+        return r.parsed.model_dump(mode="json") if isinstance(r.parsed, BaseModel) else r.parsed
+    return schema.model_validate_json(r.text).model_dump(mode="json")
+
+
+def _save(res: Result, offset: float, path: Path, **extra) -> dict:
+    data = shift_times(res.data, offset)
+    data["meta"] = {"model": res.model, "prompt_tokens": res.prompt_tokens, "output_tokens": res.output_tokens,
+                    "seconds": res.seconds, "offset": offset, **extra}
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, indent=1, ensure_ascii=False), encoding="utf-8")
+    return data
