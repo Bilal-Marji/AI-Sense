@@ -21,17 +21,22 @@ LABEL_H = 28
 
 
 def iter_frames(video: Path, start: float | None = None, end: float | None = None,
-                fps: float | None = None, offset: float = 0.0):
-    """Yield (original_time, frame) for every decoded frame, or `fps` frames a second."""
+                fps: float | None = None, offset: float = 0.0, width: int | None = None):
+    """Yield (original_time, frame) for every decoded frame, or `fps` frames a second.
+
+    `width` scales frames down (keeping the aspect ratio) for faster analysis.
+    """
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("ffmpeg isn't installed. Install it with: winget install ffmpeg")
-    width, height = _size(video)
+    full = _size(video)
+    width, height = _scaled(*full, width)
     clip_start = max(0.0, (start or offset) - offset)
     cmd = [ffmpeg, "-v", "info", "-nostats", "-copyts", "-ss", f"{clip_start:.6f}"]
     if end is not None:
         cmd += ["-to", f"{end - offset:.6f}"]
-    filters = ([f"fps={fps}"] if fps else []) + ["showinfo"]
+    filters = ([f"fps={fps}"] if fps else []) + ([f"scale={width}:{height}"] if (width, height) != full else [])
+    filters.append("showinfo")
     cmd += ["-i", str(video), "-an", "-vf", ",".join(filters), "-fps_mode", "passthrough",
             "-f", "rawvideo", "-pix_fmt", "bgr24", "-"]
 
@@ -96,6 +101,12 @@ def dense_window(video: Path, out_dir: Path, start: float, end: float, offset: f
     """Every frame of a short window (1 to 3 s), as sheets plus full-size frames."""
     prefix = f"window_{start:09.3f}".replace(".", "_")
     return contact_sheets(video, out_dir, start, end, None, offset, prefix, save_frames=True)
+
+
+def _scaled(w, h, width):
+    if not width or width >= w:
+        return w, h
+    return width, max(2, round(h * width / w / 2) * 2)
 
 
 def _grid(width, height):
