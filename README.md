@@ -24,6 +24,18 @@
 
 No key? Everything runs in local-only mode.
 
+## Free-tier limits
+
+Read from Google AI Studio on Dec 14, 2026. They change, so check yours under Usage in AI Studio.
+
+| Model | Requests per minute | Tokens per minute | Requests per day |
+| --- | --- | --- | --- |
+| gemini-4-hydrogen | 5 | 250K | 20 |
+| gemini-3.8-flash | 5 | 250K | 20 |
+| gemini-3.5-flash-lite | 15 | 250K | 500 |
+
+A 5-minute clip at 1 fps is about 32K tokens and takes about 45 s to upload and 26 s to answer. A 3-second close-up at 24 fps is about 5.5K tokens.
+
 ## Terms
 
 - Gemini API terms require users to be 18 or older, and Google may use free-tier inputs to improve its products. Use public videos only.
