@@ -94,14 +94,9 @@ For private videos, or with no Gemini key. Nothing is uploaded. Claude still get
 
 ## When your PC is off
 
-The tools run on your PC, so Claude can't watch anything while it's off. It says so, and saves the request to a queue:
+The tools run on your PC, so Claude can't watch anything while it's off, and it says so instead of guessing. Send the link again once the PC is on.
 
-- From Claude Code it writes to `~/.video-bridge/video-bridge-queue.jsonl`.
-- From Claude on your phone, with the Google Drive connector, it writes `video-bridge-queue.jsonl` to your Drive. For your PC to see that file, install [Google Drive for desktop](https://www.google.com/drive/download/).
-
-When Claude Code next starts on your PC, the queue is worked through in the background. Results of requests from Drive are copied to a `Video Bridge results` folder in your Drive, so Claude on your phone can read them. Ask about the same link again and the finished analysis comes back at once.
-
-To work through the queue as soon as you log in, without opening Claude Code, add a shortcut to `.venv\Scripts\video-bridge-queue.exe` in your Startup folder (Win+R, `shell:startup`).
+If the PC is on but the server isn't running, Claude Code saves the request to `~/.video-bridge/video-bridge-queue.jsonl`. The queue is worked through in the background the next time Claude Code starts, and asking about the same link again returns the finished analysis at once. To work through it as soon as you log in, add a shortcut to `.venv\Scripts\video-bridge-queue.exe` in your Startup folder (Win+R, `shell:startup`).
 
 ## Free-tier limits
 

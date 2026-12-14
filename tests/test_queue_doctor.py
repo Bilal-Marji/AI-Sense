@@ -10,13 +10,12 @@ from video_bridge.gemini import client as gc
 
 @pytest.fixture
 def q(tmp_path, monkeypatch):
-    state, drive = tmp_path / "state", tmp_path / "G" / "My Drive"
-    drive.mkdir(parents=True)
+    state = tmp_path / "state"
     monkeypatch.setattr(queue, "STATE_DIR", state)
+    monkeypatch.setattr(queue, "QUEUE_FILE", state / "video-bridge-queue.jsonl")
     monkeypatch.setattr(queue, "RESULTS", state / "results.jsonl")
     monkeypatch.setattr(queue, "LOCK", state / "queue.lock")
-    monkeypatch.setattr(queue, "drive_dirs", lambda: [drive])
-    return state, drive
+    return state
 
 
 def _fake_analyze(tmp_path):
@@ -29,20 +28,15 @@ def _fake_analyze(tmp_path):
     return run
 
 
-def test_queue_runs_local_and_drive_requests(q, tmp_path):
-    state, drive = q
+def test_queue_runs_requests_and_keeps_results(q, tmp_path):
     queue.add("https://youtu.be/abc", "how is the cut done", start="1:00", end="2:00")
-    # What Claude writes through the Drive connector from a phone (it may name the file a little differently).
-    (drive / "video-bridge-queue (1).jsonl").write_text(
-        json.dumps({"source": "https://www.tiktok.com/@x/video/1", "request": "the transition"}) + "\nnot json\n",
-        encoding="utf-8")
-    assert len(queue.pending()) == 2
+    with queue.QUEUE_FILE.open("a", encoding="utf-8") as f:
+        f.write("not json\n" + json.dumps({"source": "https://www.tiktok.com/@x/video/1", "request": "the transition"}) + "\n")
+    assert len(queue.pending()) == 2, "bad lines are skipped"
 
     done = queue.process(analyze=_fake_analyze(tmp_path), log=lambda m: None)
     assert [d["status"] for d in done] == ["ok", "ok"]
     assert queue.pending() == []
-    copied = list((drive / queue.DRIVE_RESULTS).glob("*/MANIFEST.md"))
-    assert len(copied) == 1, "results of a phone request are copied back to Drive"
 
     hit = queue.find_result("https://youtu.be/abc", "60", "120")
     assert hit and hit["request"] == "how is the cut done"

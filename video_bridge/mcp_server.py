@@ -112,7 +112,7 @@ def queue_status() -> str:
                 recent.append(r)
     busy = _queue_thread is not None and _queue_thread.is_alive()
     return json.dumps({"processing_now": busy, "waiting": waiting, "finished_recently": recent,
-                       "queue_folders": [str(d) for d in queue.queue_dirs()]}, indent=1, ensure_ascii=False)
+                       "queue_file": str(queue.QUEUE_FILE)}, indent=1, ensure_ascii=False)
 
 
 @server.tool()

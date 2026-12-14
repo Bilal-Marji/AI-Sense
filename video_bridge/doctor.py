@@ -54,11 +54,7 @@ def run(test_call: bool = True, install: bool = True) -> dict:
     return {"ready": all(checks[k]["ok"] for k in essentials),
             "mode": "full" if checks["gemini_key"]["ok"] else "local-only (no Gemini key)",
             "checks": checks, "todo": todo,
-            "queue": {"folders": [str(d) for d in queue.queue_dirs()],
-                      "google_drive": bool(queue.drive_dirs()),
-                      "note": None if queue.drive_dirs() else
-                      "Google Drive for desktop isn't installed, so requests saved from the phone while the PC is "
-                      "off can't reach this PC. Optional: install it from google.com/drive/download."}}
+            "queue": {"file": str(queue.QUEUE_FILE), "waiting": len(queue.pending())}}
 
 
 def _packages(install: bool) -> dict:
@@ -130,8 +126,6 @@ def main():
     print(f"\nMode: {r['mode']}")
     for step in r["todo"]:
         print(f"- {step}")
-    if r["queue"]["note"]:
-        print(f"- {r['queue']['note']}")
     print("\nReady." if r["ready"] else "\nNot ready yet: see the steps above.")
 
 

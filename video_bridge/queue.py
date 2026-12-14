@@ -1,16 +1,12 @@
-"""Queue for requests made while the PC is off.
+"""Queue for requests made while the MCP server isn't running.
 
-Claude adds one JSON line per request to video-bridge-queue.jsonl, either in ~/.video-bridge/ or in the
-top level of the user's Google Drive (from a phone, through the Drive connector). When the PC is on
-(the MCP server starts, or `video-bridge-queue` runs at login) the queue is worked through and each
-result is recorded, so a later analyze() of the same link returns at once.
-
-Drive is read through Google Drive for desktop, which shows "My Drive" as a normal folder.
+Claude adds one JSON line per request to ~/.video-bridge/video-bridge-queue.jsonl. When the server starts
+(or `video-bridge-queue` runs at login) the queue is worked through and each result is recorded, so a
+later analyze() of the same link returns at once.
 """
 
 import json
 import os
-import string
 import sys
 import time
 from contextlib import contextmanager
@@ -18,38 +14,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 STATE_DIR = Path(os.environ.get("VIDEO_BRIDGE_HOME") or Path.home() / ".video-bridge")
-QUEUE_GLOB = "video-bridge-queue*"
+QUEUE_FILE = STATE_DIR / "video-bridge-queue.jsonl"
 RESULTS = STATE_DIR / "results.jsonl"
 LOCK = STATE_DIR / "queue.lock"
-DRIVE_RESULTS = "Video Bridge results"
 # Results older than this point at analysis folders that may have been cleaned up.
 RESULT_MAX_AGE_S = 2 * 24 * 3600
 
 
-def queue_dirs() -> list[Path]:
-    """Where queue files may be: ~/.video-bridge, Google Drive's "My Drive", and VIDEO_BRIDGE_QUEUE_DIRS."""
-    dirs = [STATE_DIR]
-    if custom := os.environ.get("VIDEO_BRIDGE_QUEUE_DIRS"):
-        dirs += [Path(p) for p in custom.split(os.pathsep) if p]
-    dirs += drive_dirs()
-    return [d for d in dict.fromkeys(dirs)]
-
-
-def drive_dirs() -> list[Path]:
-    found = []
-    if sys.platform == "win32":
-        roots = [Path(f"{letter}:/") for letter in string.ascii_uppercase if Path(f"{letter}:/").exists()]
-    else:
-        roots = [*Path.home().glob("Library/CloudStorage/GoogleDrive-*"), Path.home() / "Google Drive"]
-    for root in roots:
-        if (root / "My Drive").is_dir():
-            found.append(root / "My Drive")
-    return found
-
-
-def add(source: str, request: str = "", start=None, end=None, local: bool = False, where: Path | None = None) -> Path:
+def add(source: str, request: str = "", start=None, end=None, local: bool = False) -> Path:
     STATE_DIR.mkdir(exist_ok=True)
-    path = Path(where or STATE_DIR) / "video-bridge-queue.jsonl"
+    path = QUEUE_FILE
     item = {"source": source, "request": request, "start": start, "end": end, "local": local,
             "added": datetime.now(timezone.utc).isoformat(timespec="seconds")}
     with path.open("a", encoding="utf-8") as f:
@@ -58,19 +32,11 @@ def add(source: str, request: str = "", start=None, end=None, local: bool = Fals
 
 
 def pending() -> list[tuple[Path, dict]]:
-    """Every queued request, oldest file first. Lines that aren't valid requests are skipped."""
-    items = []
-    for d in queue_dirs():
-        if not d.is_dir():
-            continue
-        for path in sorted(d.glob(QUEUE_GLOB), key=lambda p: p.stat().st_mtime):
-            if path.suffix.lower() not in (".jsonl", ".txt", ".json") or not path.is_file():
-                continue
-            for line in path.read_text(encoding="utf-8-sig", errors="replace").splitlines():
-                item = _parse(line)
-                if item:
-                    items.append((path, item))
-    return items
+    """Every queued request, oldest first. Lines that aren't valid requests are skipped."""
+    if not QUEUE_FILE.is_file():
+        return []
+    lines = QUEUE_FILE.read_text(encoding="utf-8-sig", errors="replace").splitlines()
+    return [(QUEUE_FILE, item) for item in map(_parse, lines) if item]
 
 
 def process(analyze=None, log=print) -> list[dict]:
@@ -96,8 +62,6 @@ def process(analyze=None, log=print) -> list[dict]:
             STATE_DIR.mkdir(exist_ok=True)
             with RESULTS.open("a", encoding="utf-8") as f:
                 f.write(json.dumps(result, ensure_ascii=False) + "\n")
-            if path.parent in drive_dirs() and res["status"] == "ok":
-                result["drive_copy"] = str(_copy_to_drive(path.parent, item, res["folder"]))
             _remove(path, item)
             done.append(result)
     return done
@@ -153,20 +117,6 @@ def _remove(path: Path, item: dict) -> None:
             continue
         kept.append(line)
     path.write_text("\n".join(kept) + ("\n" if kept else ""), encoding="utf-8")
-
-
-def _copy_to_drive(drive: Path, item: dict, folder: str) -> Path:
-    """Put the readable results in Drive, so Claude on the phone can read them through the Drive connector."""
-    import shutil
-    name = "".join(c if c.isalnum() or c in "-_ " else "_" for c in item["source"].split("/")[-1])[:60] or "video"
-    dest = drive / DRIVE_RESULTS / f"{datetime.now():%Y-%m-%d %H%M} {name}"
-    dest.mkdir(parents=True, exist_ok=True)
-    for f in ("MANIFEST.md", "cue_sheet.json", "transcript.json", "gemini_pass1.json", "gemini_audio.json"):
-        if (Path(folder) / f).exists():
-            shutil.copy2(Path(folder) / f, dest / f)
-    for sheet in sorted((Path(folder) / "frames").glob("overview_*.jpg"))[:4]:
-        shutil.copy2(sheet, dest / sheet.name)
-    return dest
 
 
 @contextmanager
