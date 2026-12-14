@@ -12,8 +12,21 @@ CUE = {"t": 1.0, "t_end": 2.5, "kind": "sync", "what": "logo scales up", "visual
 VIDEO = gc.types.Part(text="(video)")
 
 
+def quota_429(per, delay="26s"):
+    quota_id = {"minute": "GenerateRequestsPerMinutePerProjectPerModel-FreeTier",
+                "day": "GenerateRequestsPerDayPerProjectPerModel-FreeTier"}[per]
+    return (429, [{"@type": "type.googleapis.com/google.rpc.QuotaFailure", "violations": [{"quotaId": quota_id}]},
+                  {"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": delay}])
+
+
+@pytest.fixture(autouse=True)
+def fresh_quota_state():
+    gc._recent.clear()
+    gc._spent_today.clear()
+
+
 class FakeModels:
-    """Fails with the given codes in order, then succeeds."""
+    """Fails with the given codes in order, then succeeds. A code can be (code, details)."""
 
     def __init__(self, codes):
         self.codes, self.seen = list(codes), []
@@ -21,8 +34,8 @@ class FakeModels:
     def generate_content(self, model, contents, config):
         self.seen.append(model)
         if self.codes:
-            code = self.codes.pop(0)
-            raise gc.errors.APIError(code, {"error": {"code": code, "status": "X", "message": "x"}})
+            code, details = self.codes.pop(0) if isinstance(self.codes[0], tuple) else (self.codes.pop(0), [])
+            raise gc.errors.APIError(code, {"error": {"code": code, "status": "X", "message": "x", "details": details}})
 
         class R:
             parsed = Breakdown.model_validate({"summary": "s", "cues": [CUE]})
@@ -63,6 +76,40 @@ def test_other_errors_are_raised(monkeypatch):
     g = _gemini([400], monkeypatch)
     with pytest.raises(gc.errors.APIError):
         g.generate(VIDEO, "p")
+
+
+def test_per_minute_429_waits_for_the_same_model(monkeypatch):
+    waits = []
+    g = _gemini([quota_429("minute", "26s")], monkeypatch)
+    monkeypatch.setattr(gc.time, "sleep", waits.append)
+    res = g.generate(VIDEO, "p")
+    assert res.model == "gemini-4-hydrogen" and g.client.models.seen == ["gemini-4-hydrogen"] * 2
+    assert waits == [27.0] and "waited 26 s" in res.failures[0]
+
+
+def test_long_per_minute_wait_falls_back(monkeypatch):
+    g = _gemini([quota_429("minute", "300s")], monkeypatch)
+    assert g.generate(VIDEO, "p").model == "gemini-3.8-flash"
+
+
+def test_per_day_429_skips_model_for_the_day(monkeypatch):
+    g = _gemini([quota_429("day")], monkeypatch)
+    assert g.generate(VIDEO, "p").model == "gemini-3.8-flash"
+    g.client.models.seen.clear()
+    res = g.generate(VIDEO, "p")
+    assert g.client.models.seen == ["gemini-3.8-flash"], "hydrogen should not be asked again today"
+    assert "daily free quota already used up" in res.failures[0]
+
+
+def test_pacing_under_rpm(monkeypatch):
+    clock = [1000.0]
+    monkeypatch.setattr(gc.time, "time", lambda: clock[0])
+    monkeypatch.setattr(gc.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    for _ in range(4):
+        gc._pace("gemini-4-hydrogen")  # 5 a minute allowed, minus one of headroom
+    assert clock[0] == 1000.0
+    gc._pace("gemini-4-hydrogen")      # the 5th waits for the first to leave the 60 s window
+    assert 1060 <= clock[0] <= 1061
 
 
 def test_shift_times():

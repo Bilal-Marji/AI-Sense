@@ -3,10 +3,14 @@
 import json
 import logging
 import os
+import re
+import threading
 import subprocess
 import tempfile
 import time
+from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from dotenv import load_dotenv
@@ -39,6 +43,14 @@ RETRY_WAIT_S = 62
 RETRIES_ON_503 = 2
 WAIT_ON_503_S = 10
 ACTIVE_TIMEOUT_S = 600
+# A per-minute 429 says how long to wait ("retry in 26s"). Waiting that long for the better
+# model beats falling back to a weaker one, up to this limit.
+MAX_WAIT_FOR_MINUTE_S = 65
+
+# Shared by every Gemini() in this process (the pipeline runs calls on several threads).
+_lock = threading.Lock()
+_recent: dict[str, deque] = {}       # model -> times of recent requests, for pacing under the RPM limit
+_spent_today: dict[str, str] = {}    # model -> Pacific date its daily quota ran out (Google resets then)
 
 
 class NoKey(Exception):
@@ -110,7 +122,13 @@ class Gemini:
                 log.warning("All models busy; waiting %s s", RETRY_WAIT_S)
                 time.sleep(RETRY_WAIT_S)
             for model in self.models:
-                for attempt in range(RETRIES_ON_503 + 1):
+                if _spent_today.get(model) == _pacific_date():
+                    failures.append(f"{model}: daily free quota already used up")
+                    continue
+                waited_for_minute = False
+                attempt = 0
+                while True:
+                    _pace(model)
                     t0 = time.time()
                     try:
                         r = self.client.models.generate_content(model=model, contents=contents, config=config)
@@ -118,9 +136,21 @@ class Gemini:
                         failures.append(f"{model}: {e.code} {e.status}")
                         self.calls.append({"model": model, "ok": False, "error": e.code})
                         if e.code == 503 and attempt < RETRIES_ON_503:
+                            attempt += 1
                             time.sleep(WAIT_ON_503_S)
                             continue
-                        if e.code in (429, 503):
+                        if e.code == 429:
+                            per, delay = quota_info(e)
+                            if per == "day":
+                                _spent_today[model] = _pacific_date()
+                                failures[-1] += " (daily quota used up)"
+                            elif delay is not None and delay <= MAX_WAIT_FOR_MINUTE_S and not waited_for_minute:
+                                failures[-1] += f" (per-minute limit; waited {delay:.0f} s)"
+                                waited_for_minute = True
+                                time.sleep(delay + 1)
+                                continue
+                            break
+                        if e.code == 503:
                             break
                         raise
                     except Exception as e:  # noqa: BLE001 - timeouts come from the HTTP layer
@@ -202,6 +232,51 @@ class Gemini:
         finally:
             self.delete(f)
         return _save(res, offset, Path(out_dir) / "gemini_audio.json")
+
+
+def quota_info(e: errors.APIError) -> tuple[str | None, float | None]:
+    """From a 429: which limit was hit ("minute" or "day") and how long Google says to wait."""
+    body = e.details if isinstance(e.details, dict) else {}
+    details = body.get("error", body).get("details", []) or []
+    per, delay = None, None
+    for d in details:
+        kind = d.get("@type", "")
+        if kind.endswith("QuotaFailure"):
+            ids = " ".join(v.get("quotaId", "") for v in d.get("violations", []))
+            per = "day" if "PerDay" in ids else "minute" if "PerMinute" in ids else per
+        elif kind.endswith("RetryInfo"):
+            m = re.match(r"([\d.]+)s", d.get("retryDelay", ""))
+            delay = float(m.group(1)) if m else None
+    return per, delay
+
+
+def _pace(model: str) -> None:
+    """Wait if this model already had its per-minute allowance of requests in the last 60 s.
+
+    One request of headroom: in a live test Google returned a per-minute 429 on the 15th request of
+    a 15-a-minute model (failed attempts seem to count too).
+    """
+    rpm = (FREE_TIER_LIMITS.get(model) or {}).get("rpm")
+    if not rpm:
+        return
+    rpm = max(1, rpm - 1)
+    while True:
+        with _lock:
+            q = _recent.setdefault(model, deque())
+            now = time.time()
+            while q and now - q[0] >= 60:
+                q.popleft()
+            if len(q) < rpm:
+                q.append(now)
+                return
+            wait = 60 - (now - q[0]) + 0.5
+        log.info("Pacing %s: waiting %.0f s", model, wait)
+        time.sleep(wait)
+
+
+def _pacific_date() -> str:
+    # Free-tier daily quotas reset at midnight Pacific time.
+    return (datetime.now(timezone.utc) - timedelta(hours=8)).strftime("%Y-%m-%d")
 
 
 def _fix_window_times(cues, a, b) -> bool:
