@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "video-bridge": {
+      "command": "python",
+      "args": ["scripts/run_mcp.py"]
+    }
+  }
+}

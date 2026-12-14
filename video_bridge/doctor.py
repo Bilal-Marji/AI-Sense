@@ -42,7 +42,13 @@ def run(test_call: bool = True, install: bool = True) -> dict:
         checks["gemini_key"]["note"] = "Created .env from .env.example; the key goes after GEMINI_API_KEY="
     if key and test_call:
         checks["gemini_test_call"] = _test_call()
-    todo = [STEPS[k] for k, v in checks.items() if not v["ok"] and k in STEPS]
+    from video_bridge import cloud
+    steps = dict(STEPS)
+    if cloud.in_cloud():
+        steps["gemini_key"] = ("This is a Claude Code cloud session: add GEMINI_API_KEY as an environment variable in "
+                               "the cloud environment's settings (claude.ai/code), then start a new session. Don't paste "
+                               "the key into the chat. Free keys: https://aistudio.google.com/apikey")
+    todo = [steps[k] for k, v in checks.items() if not v["ok"] and k in steps]
     if "gemini_test_call" in checks and not checks["gemini_test_call"]["ok"]:
         todo.append("The Gemini key is there but the test call failed: check the key in .env, or try again later "
                     "if the error says the model is busy or out of quota.")
@@ -51,7 +57,7 @@ def run(test_call: bool = True, install: bool = True) -> dict:
                     + f". In the video-bridge folder run: {sys.executable} -m pip install -e .")
     from video_bridge import queue
     essentials = ("python", "python_packages", "ffmpeg", "ffprobe", "yt_dlp")
-    return {"ready": all(checks[k]["ok"] for k in essentials),
+    return {"ready": all(checks[k]["ok"] for k in essentials), "cloud_session": cloud.in_cloud(),
             "mode": "full" if checks["gemini_key"]["ok"] else "local-only (no Gemini key)",
             "checks": checks, "todo": todo,
             "queue": {"file": str(queue.QUEUE_FILE), "waiting": len(queue.pending())}}

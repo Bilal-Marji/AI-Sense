@@ -25,6 +25,7 @@ It takes one to a few minutes, so tell the user you're watching it, then wait.
 
 - `"status": "ok"`: read the folder (next section).
 - `"status": "choose_window"`: the video is long and no time was given. It returns the chapters and, when the video has speech, `transcript.json` (everything said, with times). Use them to find the part the request is about and call again with `start`/`end` (a few minutes at most). If it's still unclear which part they mean, show the user the likely options and ask.
+- `"partial": "gemini_only"` (with status ok): the site blocked the download, so only Gemini's half came back. You have Gemini's descriptions of the picture and sound, but no measured times, frames, transcript or close-ups, and Gemini's times can be a second or more off. Say so in your answer. `ask_gemini` still works; `frames` doesn't.
 - `"status": "need_file"`: the site blocked the download. Ask the user to download the video and give you the file path, then analyze that.
 - `warnings`: pass on anything that matters, such as a Gemini pass that failed and leaves part of the picture missing.
 
@@ -84,6 +85,15 @@ If the video-bridge tools are missing, or a call fails because the server can't 
 3. Don't describe the video, and don't answer from its title, caption or what you might already know about it. Saying you watched something you didn't is the one thing that must never happen.
 
 When the user comes back to a queued video, call `analyze` with the same link and times: a finished queued run comes back at once (`from_queue`). `queue_status` lists what is still waiting and what finished.
+
+## In a cloud session
+
+In a Claude Code cloud session (`doctor` reports `cloud_session: true`), the tools run on a cloud machine, not the user's PC:
+
+- The first call can take a minute or two longer while packages install.
+- Sites often block downloads from cloud servers. YouTube still gets Gemini's view, because Gemini reads the link itself (`gemini_only`); Reels and TikToks may fail with `need_file`.
+- Files on the user's computer aren't there. Ask them to upload the file, or to run it on their PC later for exact timing.
+- If `doctor` says the Gemini key is missing, the user adds `GEMINI_API_KEY` as an environment variable in the cloud environment's settings (not in the chat). Cloud sessions also need network access to Google's API and the video sites.
 
 ## First use and setup
 

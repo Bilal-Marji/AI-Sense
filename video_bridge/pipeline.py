@@ -59,8 +59,12 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
             run["download"] = {"method": got.method, "offset": got.offset,
                                "video_1080": str(got.video_1080), "video_720": str(got.video_720)}
         except NeedLocalFile as e:
-            for f in gem.values():
-                f.cancel()
+            if gem:
+                # Gemini is reading the YouTube link itself, so its half of the analysis can still come back.
+                for name, f in gem.items():
+                    _collect(f"gemini_{name}", f, run)
+                if any((out / f"gemini_{n}.json").exists() for n in gem):
+                    return _gemini_only(out, run, mode, start, str(e), t0)
             return {"status": "need_file", "folder": str(out), "message": str(e)}
 
         if mode == modes.FULL and not gem:
@@ -107,6 +111,27 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
     return {"status": "ok", "folder": str(out), "mode": mode, "bpm": sheet["bpm"], "labels": sheet["labels"],
             "seconds": run["steps"], "warnings": run["warnings"],
             "note": modes.LOCAL_ONLY_NOTE if mode == modes.LOCAL_ONLY else None}
+
+
+GEMINI_ONLY_NOTE = (
+    "Gemini-only: the site blocked the download here (common from cloud servers), so there are no PC "
+    "measurements: no exact beat/cut times, no frames, no transcript, no close-ups. Times are Gemini's and "
+    "can be a second or more off. ask_gemini() still works. For exact timing, analyze it on the user's PC "
+    "or ask them for the file."
+)
+
+
+def _gemini_only(out, run, mode, start, blocked, t0) -> dict:
+    run["partial"] = "gemini_only"
+    run["download"] = {"offset": start or 0.0, "blocked": blocked[:500]}
+    run["warnings"].append(GEMINI_ONLY_NOTE)
+    sheet = merge.merge(out)
+    run["steps"]["total"] = round(time.time() - t0, 1)
+    (out / "mode.txt").write_text(mode)
+    (out / "run.json").write_text(json.dumps(run, indent=1))
+    _manifest(out, run)
+    return {"status": "ok", "partial": "gemini_only", "folder": str(out), "mode": mode, "bpm": None,
+            "labels": sheet["labels"], "seconds": run["steps"], "warnings": run["warnings"], "note": GEMINI_ONLY_NOTE}
 
 
 def _choose_window(info, out) -> dict:

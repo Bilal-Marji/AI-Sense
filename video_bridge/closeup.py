@@ -24,6 +24,10 @@ LOCAL_ONLY_REPLY = ("Local-only mode: nothing is sent to Gemini, so there is no 
                     "Use frames() and the measured files (beats, motion, transcript) instead, and don't guess the audio.")
 
 
+class NoVideo(Exception):
+    pass
+
+
 class Folder:
     """An analysis folder and what's needed to work with its video."""
 
@@ -34,8 +38,13 @@ class Folder:
         got = self.run.get("download", {})
         self.offset = got.get("offset", 0.0)
         media = self.path / "media"
-        self.video_1080 = Path(got["video_1080"]) if "video_1080" in got else next(media.glob("source_1080*.mp4"))
-        self.video_720 = Path(got["video_720"]) if "video_720" in got else media / "gemini_720.mp4"
+        # Gemini-only runs (the site blocked the download) have no video on disk.
+        self.gemini_only = self.run.get("partial") == "gemini_only"
+        if self.gemini_only:
+            self.video_1080 = self.video_720 = None
+        else:
+            self.video_1080 = Path(got["video_1080"]) if "video_1080" in got else next(media.glob("source_1080*.mp4"))
+            self.video_720 = Path(got["video_720"]) if "video_720" in got else media / "gemini_720.mp4"
 
     def load(self, name):
         p = self.path / name
@@ -103,6 +112,9 @@ def run_closeups(folder, user_times: list[float] = ()) -> dict:
 def frames(folder, start: float, end: float, fps: float | None = None) -> dict:
     """Every frame (or `fps` a second) of any window, as numbered, timestamped contact sheets."""
     f = Folder(folder)
+    if f.gemini_only:
+        raise NoVideo("The video couldn't be downloaded here, so there are no frames to show. Use ask_gemini() for "
+                      "a closer look, or ask the user for the video file (or to retry from their PC).")
     prefix = f"look_{start:09.3f}_{end:09.3f}".replace(".", "_")
     idx = contact_sheets(f.video_1080, f.path / "frames" / "looks", start, end, fps, f.offset, prefix)
     return {"frames": len(idx["frames"]), "first": idx["frames"][0]["t"] if idx["frames"] else None,
@@ -117,7 +129,8 @@ def ask_gemini(folder, start: float, end: float, question: str, fps: float = CLO
         return {"mode": f.mode, "answer": LOCAL_ONLY_REPLY, "cues": []}
     from video_bridge.gemini.client import Gemini
     g = Gemini()
-    data = g.ask(_uploaded(f, g), start, end, question, f.offset, fps)
+    video = f.run["source"] if f.gemini_only else _uploaded(f, g)
+    data = g.ask(video, start, end, question, f.offset, fps)
     inside = [c for c in data["cues"] if start - WINDOW_SLACK_S <= c["t"] <= end + WINDOW_SLACK_S]
     dropped = len(data["cues"]) - len(inside)
     reply = {"answer": data["answer"], "cues": inside, "model": data["meta"]["model"]}

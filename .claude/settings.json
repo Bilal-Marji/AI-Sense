@@ -1,0 +1,6 @@
+{
+  "enabledMcpjsonServers": ["video-bridge"],
+  "env": {
+    "MCP_TIMEOUT": "120000"
+  }
+}

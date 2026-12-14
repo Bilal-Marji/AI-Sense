@@ -58,9 +58,9 @@ You need Windows, macOS or Linux, Python 3.10 or newer, and [Claude Code](https:
    Then copy the skill so Claude knows when and how to use it:
    ```
    mkdir %USERPROFILE%\.claude\skills\video-bridge
-   copy skill\SKILL.md %USERPROFILE%\.claude\skills\video-bridge\
+   copy .claude\skills\video-bridge\SKILL.md %USERPROFILE%\.claude\skills\video-bridge\
    ```
-   On macOS/Linux: `mkdir -p ~/.claude/skills/video-bridge && cp skill/SKILL.md ~/.claude/skills/video-bridge/`.
+   On macOS/Linux: `mkdir -p ~/.claude/skills/video-bridge && cp .claude/skills/video-bridge/SKILL.md ~/.claude/skills/video-bridge/`.
 
 Start a new Claude Code session and send a link.
 
@@ -94,7 +94,11 @@ For private videos, or with no Gemini key. Nothing is uploaded. Claude still get
 
 ## When your PC is off
 
-The tools run on your PC, so Claude can't watch anything while it's off, and it says so instead of guessing. Send the link again once the PC is on.
+The tools run on your PC, so Claude on your PC can't watch anything while it's off. From your phone you can use a **Claude Code cloud session** on this repository instead (claude.ai/code, or the Claude app):
+
+- The repo includes `.mcp.json` and the skill, so the session picks up the tools by itself. The first call takes a minute or two while it installs its packages.
+- In the cloud environment's settings, add `GEMINI_API_KEY` as an environment variable and allow network access to Google's API and the video sites.
+- Sites often block downloads from cloud servers. YouTube still gets Gemini's full description, because Gemini reads the link itself, but without the measured timing, frames and transcript. Reels and TikToks may not work there. For the full analysis, ask again from your PC.
 
 If the PC is on but the server isn't running, Claude Code saves the request to `~/.video-bridge/video-bridge-queue.jsonl`. The queue is worked through in the background the next time Claude Code starts, and asking about the same link again returns the finished analysis at once. To work through it as soon as you log in, add a shortcut to `.venv\Scripts\video-bridge-queue.exe` in your Startup folder (Win+R, `shell:startup`).
 

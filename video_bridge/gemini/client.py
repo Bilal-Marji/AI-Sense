@@ -217,10 +217,17 @@ class Gemini:
                     "cues": cues}
         return _save(res, offset, Path(out_dir) / "gemini_closeup.json", fps=24)
 
-    def ask(self, f: types.File, start: float, end: float, question: str, offset: float, fps: float = 24) -> dict:
-        """A follow-up question about one window. start/end in original-video time."""
-        a, b = start - offset, end - offset
-        res = self.generate(file_part(f, a, b, fps), prompts.question(question, a, b), Answer, times=prompts.TIMES_FILE)
+    def ask(self, f: "types.File | str", start: float, end: float, question: str, offset: float,
+            fps: float = 24) -> dict:
+        """A follow-up question about one window. start/end in original-video time. f is an uploaded file,
+        or a YouTube link when nothing could be downloaded (Gemini then reads the link itself)."""
+        if isinstance(f, str):
+            offset, a, b = 0.0, start, end
+            part = youtube_part(f, a, b, fps)
+        else:
+            a, b = start - offset, end - offset
+            part = file_part(f, a, b, fps)
+        res = self.generate(part, prompts.question(question, a, b), Answer, times=prompts.TIMES_FILE)
         res.data["window_relative"] = _fix_window_times(res.data["cues"], a, b)
         return _save_quiet(res, offset)
 

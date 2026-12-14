@@ -10,6 +10,8 @@ from pathlib import Path
 
 from mcp.server.mcpserver import Image, MCPServer
 
+from video_bridge import cloud
+
 INSTRUCTIONS = (
     "Video Bridge lets you watch and hear videos. Whenever a message has a video link (YouTube, Instagram Reel, "
     "TikTok) or a video file path, call analyze() first, then read MANIFEST.md and cue_sheet.json in the folder it "
@@ -41,6 +43,7 @@ def analyze(source: str, request: str = "", start: str | None = None, end: str |
 
     Takes one to several minutes. Returns the output folder: read MANIFEST.md, then cue_sheet.json, then frames.
     """
+    cloud.wait_ready()
     from video_bridge import queue
     from video_bridge.pipeline import analyze as run
     done = queue.find_result(source, start, end, local)
@@ -65,6 +68,7 @@ def frames(start: str, end: str, fps: float | None = None, folder: str | None = 
     """Look closer at any moment of the analyzed video: every frame of start-end (or `fps` frames a second),
     as numbered, timestamped contact sheets. Times are in the original video's time (seconds or mm:ss).
     Use it whenever you're unsure what happens at a moment. folder: defaults to the last analyze()."""
+    cloud.wait_ready()
     from video_bridge import closeup
     from video_bridge.probe import parse_time
     res = closeup.frames(_folder(folder), parse_time(start), parse_time(end), fps)
@@ -79,6 +83,7 @@ def frames(start: str, end: str, fps: float | None = None, folder: str | None = 
 def measure_track(path: str) -> str:
     """Measure the user's own music (or any audio/video file): BPM, every beat, every hit (onset) with its
     strength, and loudness over time. Use it to time a build (Blender, Resolve) to the user's track."""
+    cloud.wait_ready()
     from video_bridge.local.beats import measure
     out = Path(tempfile.mkdtemp(prefix="video_bridge_track_"))
     summary = measure(Path(path), out)
@@ -92,6 +97,7 @@ def measure_track(path: str) -> str:
 def ask_gemini(start: str, end: str, question: str, fps: float = 24, folder: str | None = None) -> str:
     """Ask Gemini a follow-up question about one window of the analyzed video (what is seen or heard there).
     Keep windows short (a few seconds) for frame-level detail. Times in the original video's time."""
+    cloud.wait_ready()
     from video_bridge import closeup
     from video_bridge.probe import parse_time
     res = closeup.ask_gemini(_folder(folder), parse_time(start), parse_time(end), question, fps)
@@ -119,6 +125,9 @@ def queue_status() -> str:
 def doctor(test_call: bool = True) -> str:
     """Check the setup: Python, ffmpeg, yt-dlp, the Gemini key, and a tiny test call to Gemini. Run it on first
     use and walk the user through anything listed under "todo"."""
+    if not cloud.READY.is_set():
+        return json.dumps({"ready": False, "setup": cloud.STATUS,
+                           "note": "Still installing packages on this machine (first start); try again shortly."}, indent=1)
     from video_bridge.doctor import run
     return json.dumps(run(test_call), indent=1)
 
@@ -131,7 +140,11 @@ def _folder(folder):
 
 
 def _tools_on_path():
-    """Tools installed after this app started (winget ffmpeg, Deno) aren't on its PATH yet; add them."""
+    """Tools installed after this app started (winget ffmpeg, Deno) aren't on its PATH yet; add them.
+    The venv's own scripts folder too (Deno from PyPI lives there)."""
+    venv_bin = str(Path(sys.executable).parent)
+    if venv_bin not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = venv_bin + os.pathsep + os.environ.get("PATH", "")
     if sys.platform != "win32":
         return
     import winreg
@@ -162,12 +175,16 @@ def _start_queue():
     import threading
     from video_bridge import queue
     if queue.pending():
-        _queue_thread = threading.Thread(target=queue.process, kwargs={"log": lambda m: print(m, file=sys.stderr)},
-                                         daemon=True, name="video-bridge-queue")
+        def work():
+            cloud.wait_ready()
+            queue.process(log=lambda m: print(m, file=sys.stderr))
+        _queue_thread = threading.Thread(target=work, daemon=True, name="video-bridge-queue")
         _queue_thread.start()
 
 
 def main():
+    if os.environ.get("VIDEO_BRIDGE_BOOTSTRAP") == "1":
+        cloud.start_setup()
     _tools_on_path()
     _clean_old_folders()
     _start_queue()
