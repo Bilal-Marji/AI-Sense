@@ -88,3 +88,12 @@ def test_s4_real_song(tmp_path):
     d = download("https://www.youtube.com/watch?v=dQw4w9WgXcQ", tmp_path, 30, 90)
     summary = measure(d.video_1080, tmp_path, d.offset)
     assert summary["bpm"] == pytest.approx(113, rel=0.01)
+
+
+def test_steady_tone_has_no_hits(tmp_path):
+    """A steady sine has nothing to hit on; it used to report 150 'onsets' scaled up to full strength."""
+    wav = tmp_path / "sine.wav"
+    subprocess.run(["ffmpeg", "-loglevel", "error", "-f", "lavfi", "-i", "sine=frequency=440:duration=10", str(wav)],
+                   check=True)
+    hits = onsets(load_audio(wav))
+    assert len(hits) <= 2 and all(h["strength"] < 0.6 for h in hits)

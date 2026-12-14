@@ -1,1 +1,139 @@
-"""MCP tools: analyze, frames, measure_track, ask_gemini, doctor."""
+"""MCP tools."""
+
+import json
+import os
+import shutil
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+from mcp.server.mcpserver import Image, MCPServer
+
+INSTRUCTIONS = (
+    "Video Bridge lets you watch and hear videos. Whenever a message has a video link (YouTube, Instagram Reel, "
+    "TikTok) or a video file path, call analyze() first, then read MANIFEST.md and cue_sheet.json in the folder it "
+    "returns. Gemini is the source for what is seen and heard; the PC's measurements are the source for exact "
+    "timing. When unsure about a moment, call frames() or ask_gemini() instead of guessing."
+)
+
+server = MCPServer("video-bridge", instructions=INSTRUCTIONS)
+
+# Analysis folders are temporary; ones older than this are deleted when the server starts.
+KEEP_FOLDERS_S = 2 * 24 * 3600
+MAX_INLINE_SHEETS = 6
+_last_folder: str | None = None
+
+
+@server.tool()
+def analyze(source: str, request: str = "", start: str | None = None, end: str | None = None,
+            local: bool = False, moments: list[str] | None = None) -> str:
+    """Watch and listen to a video. Use it on any video link (YouTube, Instagram Reel, TikTok) or local video
+    file, without being asked, before answering anything about the video.
+
+    source: the link or file path. request: what the user wants, in their words. start/end: a window to analyze,
+    as seconds or mm:ss (e.g. start="23:38", end="28:38" for "the 5 minutes after 23:38"); leave out for the whole
+    video. local: true when the user says the video is private, or must not be uploaded. moments: times the user
+    pointed at ("the drop at 1:12"), for frame-by-frame close-ups.
+
+    Takes one to several minutes. Returns the output folder: read MANIFEST.md, then cue_sheet.json, then frames.
+    """
+    global _last_folder
+    from video_bridge.pipeline import analyze as run
+    res = run(source, request, start, end, local=local, moments=moments or [])
+    if res.get("folder"):
+        _last_folder = res["folder"]
+    if res["status"] == "ok":
+        res["read_first"] = [str(Path(res["folder"]) / "MANIFEST.md"), str(Path(res["folder"]) / "cue_sheet.json")]
+        sheet = json.loads((Path(res["folder"]) / "cue_sheet.json").read_text(encoding="utf-8"))
+        res["gemini_summary"] = sheet["summary"]
+    return json.dumps(res, indent=1, ensure_ascii=False)
+
+
+@server.tool()
+def frames(start: str, end: str, fps: float | None = None, folder: str | None = None) -> list:
+    """Look closer at any moment of the analyzed video: every frame of start-end (or `fps` frames a second),
+    as numbered, timestamped contact sheets. Times are in the original video's time (seconds or mm:ss).
+    Use it whenever you're unsure what happens at a moment. folder: defaults to the last analyze()."""
+    from video_bridge import closeup
+    from video_bridge.probe import parse_time
+    res = closeup.frames(_folder(folder), parse_time(start), parse_time(end), fps)
+    out = [json.dumps(res, indent=1)]
+    out += [Image(path=p) for p in res["sheets"][:MAX_INLINE_SHEETS]]
+    if len(res["sheets"]) > MAX_INLINE_SHEETS:
+        out.append(f"{len(res['sheets']) - MAX_INLINE_SHEETS} more sheets are listed above; read them as needed.")
+    return out
+
+
+@server.tool()
+def measure_track(path: str) -> str:
+    """Measure the user's own music (or any audio/video file): BPM, every beat, every hit (onset) with its
+    strength, and loudness over time. Use it to time a build (Blender, Resolve) to the user's track."""
+    from video_bridge.local.beats import measure
+    out = Path(tempfile.mkdtemp(prefix="video_bridge_track_"))
+    summary = measure(Path(path), out)
+    summary["folder"] = str(out)
+    summary["files"] = [str(out / f) for f in summary["files"]]
+    summary["big_onsets"] = summary["big_onsets"][:40]
+    return json.dumps(summary, indent=1)
+
+
+@server.tool()
+def ask_gemini(start: str, end: str, question: str, fps: float = 24, folder: str | None = None) -> str:
+    """Ask Gemini a follow-up question about one window of the analyzed video (what is seen or heard there).
+    Keep windows short (a few seconds) for frame-level detail. Times in the original video's time."""
+    from video_bridge import closeup
+    from video_bridge.probe import parse_time
+    res = closeup.ask_gemini(_folder(folder), parse_time(start), parse_time(end), question, fps)
+    return json.dumps(res, indent=1, ensure_ascii=False)
+
+
+@server.tool()
+def doctor(test_call: bool = True) -> str:
+    """Check the setup: Python, ffmpeg, yt-dlp, the Gemini key, and a tiny test call to Gemini. Run it on first
+    use and walk the user through anything listed under "todo"."""
+    from video_bridge.doctor import run
+    return json.dumps(run(test_call), indent=1)
+
+
+def _folder(folder):
+    f = folder or _last_folder
+    if not f:
+        raise ValueError("No video analyzed yet in this session. Call analyze() first, or pass folder=.")
+    return f
+
+
+def _tools_on_path():
+    """Tools installed after this app started (winget ffmpeg, Deno) aren't on its PATH yet; add them."""
+    if sys.platform != "win32":
+        return
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, "Environment") as k:
+            user_path = winreg.QueryValueEx(k, "Path")[0]
+    except OSError:
+        user_path = ""
+    extra = [os.path.expandvars(p) for p in user_path.split(";") if p]
+    links = Path(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Links")
+    current = os.environ.get("PATH", "").split(os.pathsep)
+    os.environ["PATH"] = os.pathsep.join(current + [p for p in extra + [str(links)] if p not in current])
+
+
+def _clean_old_folders():
+    cutoff = time.time() - KEEP_FOLDERS_S
+    for d in Path(tempfile.gettempdir()).glob("video_bridge_*"):
+        try:
+            if d.is_dir() and d.stat().st_mtime < cutoff:
+                shutil.rmtree(d, ignore_errors=True)
+        except OSError:
+            pass
+
+
+def main():
+    _tools_on_path()
+    _clean_old_folders()
+    server.run("stdio")
+
+
+if __name__ == "__main__":
+    main()

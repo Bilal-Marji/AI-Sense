@@ -72,7 +72,12 @@ class Result:
     failures: list[str] = field(default_factory=list)
 
 
+ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
+
+
 def api_key() -> str | None:
+    # The repo's .env first (the MCP server may start in any folder), then one in the current folder.
+    load_dotenv(ENV_FILE)
     load_dotenv()
     key = os.environ.get("GEMINI_API_KEY", "").strip()
     return key if key and key != "paste-yours-here" else None

@@ -63,6 +63,13 @@ def beats(y: np.ndarray, offset: float = 0.0, onset_list: list[dict] | None = No
     }
 
 
+# Spectral flux (log-mel, so roughly independent of volume) measured on test sounds: steady tones and
+# noise peak at 0.1-1.3, real music at 3-7.5 with most hits around 1. Below MIN_ONSET_FLUX it's not a
+# hit; strength is scaled against at least STRENGTH_REF so a clip with no real hits has no strong ones.
+MIN_ONSET_FLUX = 0.4
+STRENGTH_REF = 2.0
+
+
 def onsets(y: np.ndarray, offset: float = 0.0) -> list[dict]:
     """Every onset with its strength, 0 to 1 (1 = the biggest hit in the clip)."""
     env = librosa.onset.onset_strength(y=y, sr=SR, hop_length=ONSET_HOP)
@@ -71,8 +78,9 @@ def onsets(y: np.ndarray, offset: float = 0.0) -> list[dict]:
     frames = librosa.onset.onset_detect(onset_envelope=env, sr=SR, hop_length=ONSET_HOP, backtrack=True)
     times = librosa.frames_to_time(frames, sr=SR, hop_length=ONSET_HOP)
     peaks = np.array([env[f:f + 8].max() for f in frames]) if len(frames) else np.array([])
-    top = float(peaks.max()) if len(peaks) else 1.0
-    return [{"t": round(float(t) + offset, 3), "strength": round(float(p) / top, 3)} for t, p in zip(times, peaks)]
+    top = max(float(peaks.max()) if len(peaks) else 0.0, STRENGTH_REF)
+    return [{"t": round(float(t) + offset, 3), "strength": round(float(p) / top, 3)}
+            for t, p in zip(times, peaks) if p >= MIN_ONSET_FLUX]
 
 
 def loudness(y: np.ndarray, offset: float = 0.0) -> list[dict]:
