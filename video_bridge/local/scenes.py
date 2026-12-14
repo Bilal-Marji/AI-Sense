@@ -1,0 +1,1 @@
+"""PySceneDetect scene cuts."""

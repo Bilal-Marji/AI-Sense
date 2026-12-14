@@ -1,0 +1,41 @@
+# Private build doc
+plan.md
+
+# Secrets
+.env
+.env.*
+!.env.example
+
+# Temp and output folders
+tmp/
+temp/
+.tmp/
+output/
+queue/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Media
+*.mp4
+*.mkv
+*.webm
+*.mov
+*.m4a
+*.wav
+*.mp3
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,0 +1,31 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "video-bridge"
+version = "0.0.1"
+description = "Watch and hear any video: timestamped descriptions, beats, frames and speech."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.10"
+dependencies = [
+    "yt-dlp",
+    "librosa",
+    "opencv-python",
+    "scenedetect",
+    "faster-whisper",
+    "google-genai",
+    "python-dotenv",
+    "mcp",
+]
+
+[project.optional-dependencies]
+stems = ["demucs"]
+dev = ["pytest", "pip-licenses"]
+
+[project.scripts]
+video-bridge-mcp = "video_bridge.mcp_server:main"
+
+[tool.setuptools.packages.find]
+include = ["video_bridge*"]
