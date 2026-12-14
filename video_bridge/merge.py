@@ -30,7 +30,7 @@ def merge(out_dir: Path) -> dict:
     """Read whatever analysis files exist in out_dir and write cue_sheet.json."""
     out_dir = Path(out_dir)
     load = lambda name: _load(out_dir / name)  # noqa: E731
-    pass1, audio = load("gemini_pass1.json"), load("gemini_audio.json")
+    pass1, audio, close = load("gemini_pass1.json"), load("gemini_audio.json"), load("gemini_closeup.json")
     beats, scenes, motion = load("beats.json"), load("scenes.json"), load("motion.json")
 
     onsets = (beats or {}).get("onsets", [])
@@ -38,7 +38,7 @@ def merge(out_dir: Path) -> dict:
     spikes = (motion or {}).get("spikes", [])
 
     lines, used = [], set()
-    for source, data in (("gemini_pass1", pass1), ("gemini_audio", audio)):
+    for source, data in (("gemini_pass1", pass1), ("gemini_audio", audio), ("gemini_closeup", close)):
         for cue in (data or {}).get("cues", []):
             lines.append(_perceived(cue, source, onsets, cuts, spikes, used))
 
@@ -78,7 +78,9 @@ def _perceived(cue, source, onsets, cuts, spikes, used):
             "sound": cue.get("sound_link") or "", "picture": cue.get("visual_link") or "",
             "confidence": cue["confidence"], "evidence": cue["evidence"], "too_fast": cue.get("too_fast", False),
             "source": source}
-    match = _snap(cue["t"], cue["t_end"] - cue["t"], kind, onsets, cuts, spikes)
+    # Close-ups are watched at 24 fps, so their picture times are already tight.
+    picture_snap = SNAP_S if source == "gemini_closeup" else PICTURE_SNAP_S
+    match = _snap(cue["t"], cue["t_end"] - cue["t"], kind, onsets, cuts, spikes, picture_snap)
     if match:
         what, t = match
         used.add((what, t))
@@ -87,15 +89,15 @@ def _perceived(cue, source, onsets, cuts, spikes, used):
     return line
 
 
-def _snap(t, length, kind, onsets, cuts, spikes):
+def _snap(t, length, kind, onsets, cuts, spikes, picture_snap=PICTURE_SNAP_S):
     """The measured event this cue most likely is, within SNAP_S seconds."""
     if kind == "speech":
         return None  # Sung or spoken lines get their timing from the transcript, not from drum hits.
     if kind in CUT_KINDS:
-        return _nearest("cut", t, cuts, PICTURE_SNAP_S)
+        return _nearest("cut", t, cuts, picture_snap)
     if kind in MOTION_KINDS:
-        spike = _nearest("spike", t, [s["t"] for s in spikes], PICTURE_SNAP_S) if length <= POINT_CUE_S else None
-        return spike or _nearest("cut", t, cuts, PICTURE_SNAP_S)
+        spike = _nearest("spike", t, [s["t"] for s in spikes], picture_snap) if length <= POINT_CUE_S else None
+        return spike or _nearest("cut", t, cuts, picture_snap)
     # Sounds and syncs: the strongest onset nearby, not just the closest, since onsets are dense.
     near = [o for o in onsets if abs(o["t"] - t) <= SNAP_S and o["strength"] >= 0.2]
     if near:

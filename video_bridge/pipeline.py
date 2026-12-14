@@ -6,7 +6,7 @@ import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
-from video_bridge import merge, modes
+from video_bridge import closeup, merge, modes
 from video_bridge.download import NeedLocalFile, download
 from video_bridge.probe import choose_mode, parse_time, probe
 
@@ -22,12 +22,16 @@ FILE_NOTES = {
     "scenes.json": "Scene cuts.",
     "motion.json": "Motion speed over time, spikes (fast moves; 'major' ones are close-up candidates) and cuts.",
     "frames/": "Contact sheets: numbered, timestamped thumbnails. overview_index.json lists every frame.",
+    "closeups.json": "Close-up windows: why each was picked, every frame (frames/closeups/) and motion tracking.",
+    "gemini_closeup.json": "Gemini at 24 fps on each close-up window: frame-by-frame motion, easing, sync.",
+    "gemini_questions.json": "Follow-up questions asked with ask_gemini() and the answers.",
     "run.json": "How the run went: mode, timings, warnings.",
 }
 
 
 def analyze(source: str, request: str = "", start=None, end=None, local: bool = False,
-            out_dir: Path | None = None) -> dict:
+            out_dir: Path | None = None, moments: list = ()) -> dict:
+    """moments: times the user pointed at (e.g. "the drop at 1:12"), for the close-up pass."""
     t0 = time.time()
     start, end = parse_time(start), parse_time(end)
     out = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="video_bridge_"))
@@ -53,7 +57,8 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
             t = time.time()
             got = download(source, out / "media", start, end)
             run["steps"]["download"] = round(time.time() - t, 1)
-            run["download"] = {"method": got.method, "offset": got.offset}
+            run["download"] = {"method": got.method, "offset": got.offset,
+                               "video_1080": str(got.video_1080), "video_720": str(got.video_720)}
         except NeedLocalFile as e:
             for f in gem.values():
                 f.cancel()
@@ -83,6 +88,16 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
                 if _collect(f"gemini_{name}", retry, run):
                     run["warnings"].append(f"gemini_{name}: the YouTube link didn't work, so the downloaded copy was used")
 
+    merge.merge(out)
+    (out / "mode.txt").write_text(mode)
+    (out / "run.json").write_text(json.dumps(run, indent=1))
+    try:
+        t = time.time()
+        close = closeup.run_closeups(out, [parse_time(m) for m in moments])
+        run["steps"]["closeups"] = round(time.time() - t, 1)
+        run["closeups"] = {"windows": len(close["windows"]), **close.get("gemini", {})}
+    except Exception as e:  # noqa: BLE001 - the main analysis is still useful without close-ups
+        run["warnings"].append(f"closeups failed: {type(e).__name__}: {str(e)[:300]}")
     sheet = merge.merge(out)
     run["steps"]["total"] = round(time.time() - t0, 1)
     (out / "mode.txt").write_text(mode)

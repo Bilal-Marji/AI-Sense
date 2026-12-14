@@ -38,3 +38,17 @@ class Cue(BaseModel):
 class Breakdown(BaseModel):
     summary: str = Field(description="Two or three sentences on the clip as a whole: style, pacing, mood.")
     cues: list[Cue]
+
+
+class Window(BaseModel):
+    window: int = Field(description="The window's number, as given in the prompt.")
+    cues: list[Cue]
+
+
+class Closeups(BaseModel):
+    windows: list[Window]
+
+
+class Answer(BaseModel):
+    answer: str = Field(description="A direct answer to the question, about this window only.")
+    cues: list[Cue]

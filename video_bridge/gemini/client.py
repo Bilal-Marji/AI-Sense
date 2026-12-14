@@ -15,7 +15,7 @@ from google.genai import errors, types
 from pydantic import BaseModel
 
 from video_bridge.gemini import prompts
-from video_bridge.gemini.schema import Breakdown
+from video_bridge.gemini.schema import Answer, Breakdown, Closeups
 
 log = logging.getLogger(__name__)
 
@@ -94,7 +94,7 @@ class Gemini:
         except errors.APIError:
             pass  # Files expire on their own after 48 hours.
 
-    def generate(self, video: types.Part, prompt: str, schema: type[BaseModel] = Breakdown,
+    def generate(self, video: types.Part | list[types.Part], prompt: str, schema: type[BaseModel] = Breakdown,
                  times: str = prompts.TIMES) -> Result:
         """One request, with model fallback. Returns the parsed JSON."""
         config = types.GenerateContentConfig(
@@ -102,7 +102,8 @@ class Gemini:
             response_schema=schema,
             http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_S * 1000),
         )
-        contents = types.Content(role="user", parts=[video, types.Part(text=prompts.build(prompt, times))])
+        videos = video if isinstance(video, list) else [video]
+        contents = types.Content(role="user", parts=[*videos, types.Part(text=prompts.build(prompt, times))])
         failures = []
         for round_ in range(2):
             if round_:
@@ -163,6 +164,31 @@ class Gemini:
         offset = start if start and _looks_clip_relative(res.data, start, end) else 0.0
         return _save(res, offset, Path(out_dir) / "gemini_audio.json", source="youtube link")
 
+    def closeups(self, f: types.File, windows: list[tuple[float, float]], offset: float, out_dir: Path) -> dict:
+        """All close-up windows in one request (the free tier allows few requests a day).
+        windows are in original-video time; writes gemini_closeup.json."""
+        local = [(a - offset, b - offset) for a, b in windows]
+        parts = [file_part(f, a, b, fps=24) for a, b in local]
+        res = self.generate(parts, prompts.closeups(local), Closeups, times=prompts.TIMES_FILE)
+        cues = []
+        for w in res.data["windows"]:
+            if 1 <= w["window"] <= len(local):
+                a, b = local[w["window"] - 1]
+                _fix_window_times(w["cues"], a, b)
+                for c in w["cues"]:
+                    c["window"] = w["window"]
+                    cues.append(c)
+        res.data = {"windows": [{"window": i, "start": a, "end": b} for i, (a, b) in enumerate(windows, start=1)],
+                    "cues": cues}
+        return _save(res, offset, Path(out_dir) / "gemini_closeup.json", fps=24)
+
+    def ask(self, f: types.File, start: float, end: float, question: str, offset: float, fps: float = 24) -> dict:
+        """A follow-up question about one window. start/end in original-video time."""
+        a, b = start - offset, end - offset
+        res = self.generate(file_part(f, a, b, fps), prompts.question(question, a, b), Answer, times=prompts.TIMES_FILE)
+        res.data["window_relative"] = _fix_window_times(res.data["cues"], a, b)
+        return _save_quiet(res, offset)
+
     def audio(self, video: Path, out_dir: Path, offset: float = 0.0) -> dict:
         """Audio-only pass: every layer, when it enters and leaves, and what it does for the mood."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -176,6 +202,23 @@ class Gemini:
         finally:
             self.delete(f)
         return _save(res, offset, Path(out_dir) / "gemini_audio.json")
+
+
+def _fix_window_times(cues, a, b) -> bool:
+    """Times should be on the file's timeline; if they clearly count from the window start, shift them.
+    Returns True if they were shifted."""
+    if cues and a > (b - a) + 0.5 and max(c["t"] for c in cues) <= (b - a) + 0.5:
+        for c in cues:
+            c["t"], c["t_end"] = c["t"] + a, c["t_end"] + a
+        return True
+    return False
+
+
+def file_part(f: types.File, start: float | None = None, end: float | None = None, fps: float = 1.0) -> types.Part:
+    """A window of an uploaded file. start and end are on the file's own timeline."""
+    meta = types.VideoMetadata(fps=fps, start_offset=f"{start:.3f}s" if start is not None else None,
+                               end_offset=f"{end:.3f}s" if end is not None else None)
+    return types.Part(file_data=types.FileData(file_uri=f.uri, mime_type=f.mime_type), video_metadata=meta)
 
 
 def youtube_part(url: str, start: float | None = None, end: float | None = None, fps: float = 1.0) -> types.Part:
@@ -204,6 +247,13 @@ def _parse(r, schema):
     if r.parsed is not None:
         return r.parsed.model_dump(mode="json") if isinstance(r.parsed, BaseModel) else r.parsed
     return schema.model_validate_json(r.text).model_dump(mode="json")
+
+
+def _save_quiet(res: Result, offset: float) -> dict:
+    data = shift_times(res.data, offset)
+    data["meta"] = {"model": res.model, "prompt_tokens": res.prompt_tokens, "seconds": res.seconds,
+                    "failed_first": res.failures}
+    return data
 
 
 def _save(res: Result, offset: float, path: Path, **extra) -> dict:

@@ -27,5 +27,20 @@ CLOSEUP = (
 )
 
 
+TIMES_FILE = ("Give every time in seconds on the video file's own timeline, counted from 0:00 of the file, as a number "
+              "(84.2, not 1:24.2). Leave visual_link or sound_link empty when there is no link.")
+
+
+def closeups(windows: list[tuple[float, float]]) -> str:
+    listed = "\n".join(f"Window {i}: {a:.2f} s to {b:.2f} s" for i, (a, b) in enumerate(windows, start=1))
+    return (f"{CLOSEUP}\n\nThere are {len(windows)} windows, one video part each, in this order:\n{listed}\n"
+            "Answer for every window separately and only about what happens inside it.")
+
+
+def question(q: str, start: float, end: float) -> str:
+    return (f"Watch and listen to this part of the video ({start:.2f} s to {end:.2f} s) and answer only about what "
+            f"happens inside it.\n\nQuestion: {q}\n\nList the moments that back up your answer as cues.")
+
+
 def build(prompt: str, times: str = TIMES) -> str:
     return f"{prompt}\n\n{EVIDENCE}\n{times}"
