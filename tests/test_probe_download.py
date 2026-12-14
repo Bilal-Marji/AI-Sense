@@ -1,0 +1,94 @@
+import json
+import subprocess
+
+import pytest
+
+from conftest import live
+from video_bridge.download import NeedLocalFile, download
+from video_bridge.probe import ProbeInfo, choose_mode, parse_time, probe
+
+
+def _info(duration):
+    return ProbeInfo(source="x", is_local=False, title="", duration=duration, platform="youtube")
+
+
+@pytest.mark.parametrize("raw, seconds", [
+    ("23:38", 1418), ("1:02:03", 3723), ("84.2", 84.2), ("84.2s", 84.2), (90, 90), (None, None),
+])
+def test_parse_time(raw, seconds):
+    assert parse_time(raw) == seconds
+
+
+def test_parse_time_rejects_junk():
+    with pytest.raises(ValueError):
+        parse_time("soon")
+
+
+def test_choose_mode():
+    assert choose_mode(_info(45)) == "whole"
+    assert choose_mode(_info(3600)) == "scan"
+    assert choose_mode(_info(3600), start=1418) == "window"
+
+
+def _stream(path):
+    out = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,height:format=duration",
+                          "-of", "json", str(path)], capture_output=True, text=True, check=True)
+    data = json.loads(out.stdout)
+    video = next(s for s in data["streams"] if s["codec_type"] == "video")
+    has_audio = any(s["codec_type"] == "audio" for s in data["streams"])
+    return video["height"], float(data["format"]["duration"]), has_audio
+
+
+def test_local_file_whole(clip_30fps, tmp_path):
+    info = probe(str(clip_30fps))
+    assert info.is_local and abs(info.duration - 10) < 0.2
+    d = download(str(clip_30fps), tmp_path)
+    assert d.video_1080 == clip_30fps and d.offset == 0
+    height, duration, audio = _stream(d.video_720)
+    assert height == 720 and abs(duration - 10) < 0.2 and audio
+
+
+def test_local_file_window(clip_30fps, tmp_path):
+    d = download(str(clip_30fps), tmp_path, start=2, end=5)
+    assert d.offset == 2
+    assert abs(_stream(d.video_1080)[1] - 3) < 0.2
+    assert abs(_stream(d.video_720)[1] - 3) < 0.2
+
+
+# S2: one Reel, one TikTok, one YouTube link with a timestamp, one broken link.
+@live
+@pytest.mark.parametrize("url", [
+    "https://www.instagram.com/reel/Chunk8-jurw/",
+    "https://www.tiktok.com/@bellapoarch/video/6862153058223197445",
+])
+def test_s2_short_videos_download_whole(url, tmp_path):
+    info = probe(url)
+    assert choose_mode(info) == "whole"
+    d = download(url, tmp_path)
+    _, duration, audio = _stream(d.video_1080)
+    assert abs(duration - info.duration) < 1.5 and audio
+    assert _stream(d.video_720)[0] <= 720
+
+
+@live
+def test_s2_youtube_window_only(tmp_path):
+    url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
+    info = probe(url)
+    assert info.duration > 500
+    start, end = parse_time("2:00"), parse_time("2:30")
+    assert choose_mode(info, start, end) == "window"
+    d = download(url, tmp_path, start, end)
+    height, duration, _ = _stream(d.video_1080)
+    assert d.offset == 120 and abs(duration - 30) < 1.5 and height == 1080
+
+
+@live
+def test_s2_broken_link_asks_for_file(tmp_path):
+    with pytest.raises(NeedLocalFile, match="send the video as a local file"):
+        download("https://www.youtube.com/watch?v=xxxxxxxxxxx", tmp_path)
+
+
+@live
+def test_probe_failure_is_reported_not_raised():
+    info = probe("https://www.youtube.com/watch?v=xxxxxxxxxxx")
+    assert info.error and info.duration is None
