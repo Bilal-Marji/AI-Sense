@@ -2,7 +2,7 @@
 
 *Let Claude watch and hear any video.*
 
-> Work in progress.
+Send Claude a YouTube link, a Reel, a TikTok or a video file, and it watches and listens to it: what's on screen, how it moves, every sound and when it lands, down to the frame.
 
 ## Features
 
@@ -15,14 +15,93 @@
 - Each detail marked as seen and heard, measured, or both.
 - Local-only mode for private videos: nothing leaves your computer, and no API key needed.
 
+## How it works
+
+Two sides run at the same time:
+
+- **Gemini watches and listens.** It describes what's on screen, the motion, transitions and effects, and every layer of sound. Video goes to Gemini through your own free API key.
+- **Your PC measures.** It finds beats, hits, loudness, scene cuts and motion, makes a speech transcript, and saves every frame of the fast moments as numbered, timestamped contact sheets.
+
+The two are merged into one timeline. Each line is marked *perceived* (Gemini), *measured* (your PC) or *perceived + measured*, so Claude knows which details are descriptions and which times are exact. Claude can then ask for any frame range or ask Gemini a follow-up question about a few seconds of the video.
+
 ## Setup
 
-1. Install Python 3.10+, [ffmpeg](https://ffmpeg.org/) (`winget install ffmpeg`) and yt-dlp.
-2. `pip install -e .`
-3. Copy `.env.example` to `.env` and paste your free Gemini key from Google AI Studio. Paste it into `.env` yourself, never into a chat.
-4. Run `doctor()` to check everything works.
+You need Windows, macOS or Linux, Python 3.10 or newer, and [Claude Code](https://claude.com/claude-code).
 
-No key? Everything runs in local-only mode.
+1. **Install ffmpeg** and, for YouTube, **Deno**:
+   ```
+   winget install ffmpeg
+   winget install DenoLand.Deno
+   ```
+   On macOS: `brew install ffmpeg deno`.
+
+2. **Install Video Bridge** in a virtual environment:
+   ```
+   git clone https://github.com/Bilal-Marji/AI-Sense.git
+   cd AI-Sense
+   python -m venv .venv
+   .venv\Scripts\pip install -e .        # macOS/Linux: .venv/bin/pip install -e .
+   ```
+
+3. **Check the setup:**
+   ```
+   .venv\Scripts\video-bridge-doctor
+   ```
+   It lists anything missing and creates a `.env` file for your key.
+
+4. **Add your Gemini key.** Get a free key at [Google AI Studio](https://aistudio.google.com/apikey) and paste it into `.env` after `GEMINI_API_KEY=`. Paste it into the file yourself, never into a chat. Run the doctor again: it makes a tiny test call. No key? Everything still works in local-only mode.
+
+5. **Connect it to Claude Code** (use the full path to your folder):
+   ```
+   claude mcp add --scope user video-bridge -- C:\path\to\AI-Sense\.venv\Scripts\video-bridge-mcp.exe
+   ```
+   Then copy the skill so Claude knows when and how to use it:
+   ```
+   mkdir %USERPROFILE%\.claude\skills\video-bridge
+   copy skill\SKILL.md %USERPROFILE%\.claude\skills\video-bridge\
+   ```
+   On macOS/Linux: `mkdir -p ~/.claude/skills/video-bridge && cp skill/SKILL.md ~/.claude/skills/video-bridge/`.
+
+Start a new Claude Code session and send a link.
+
+## Using it
+
+Paste a link or a file path and ask your question, in any words:
+
+- "how did they sync the transitions to the beat here? https://www.instagram.com/reel/..."
+- "at 23:38, the next 5 minutes, make that for me"
+- "what's the sound on the hit at 0:41?"
+- "this is private, don't upload it: C:\Videos\draft.mp4"
+
+Claude analyzes the video on its own, looks closer where it needs to, and asks for your music and footage when you want something recreated, so the timing is built on your track.
+
+Instagram sometimes needs you to be logged in to it in Firefox (or set `VIDEO_BRIDGE_COOKIES` in `.env` to a cookies.txt file). Some TikToks are blocked in some regions. When a download fails, Claude asks for the file instead.
+
+### Tools Claude gets
+
+| Tool | What it does |
+| --- | --- |
+| `analyze` | Runs the full analysis of a link or file, or a window of it |
+| `frames` | Every frame (or a set rate) of any window, as contact sheets |
+| `ask_gemini` | A follow-up question to Gemini about a few seconds of the video |
+| `measure_track` | BPM, beats, hits and loudness of your own music |
+| `queue_status` | What's waiting in the queue and what finished |
+| `doctor` | Setup checks and a test call |
+
+## Local-only mode
+
+For private videos, or with no Gemini key. Nothing is uploaded. Claude still gets the transcript, beats, hits, loudness, cuts, motion and every frame, but no description of the music or sound design, and it says so instead of guessing. Say the video is private, or ask Claude not to upload it.
+
+## When your PC is off
+
+The tools run on your PC, so Claude can't watch anything while it's off. It says so, and saves the request to a queue:
+
+- From Claude Code it writes to `~/.video-bridge/video-bridge-queue.jsonl`.
+- From Claude on your phone, with the Google Drive connector, it writes `video-bridge-queue.jsonl` to your Drive. For your PC to see that file, install [Google Drive for desktop](https://www.google.com/drive/download/).
+
+When Claude Code next starts on your PC, the queue is worked through in the background. Results of requests from Drive are copied to a `Video Bridge results` folder in your Drive, so Claude on your phone can read them. Ask about the same link again and the finished analysis comes back at once.
+
+To work through the queue as soon as you log in, without opening Claude Code, add a shortcut to `.venv\Scripts\video-bridge-queue.exe` in your Startup folder (Win+R, `shell:startup`).
 
 ## Free-tier limits
 
@@ -34,13 +113,29 @@ Read from Google AI Studio on Dec 14, 2026. They change, so check yours under Us
 | gemini-3.8-flash | 5 | 250K | 20 |
 | gemini-3.5-flash-lite | 15 | 250K | 500 |
 
+One analysis uses 3 or 4 requests. Requests are spaced under each model's per-minute limit. When a model is busy or its daily quota is used up, the next one takes over.
+
 A 5-minute clip at 1 fps is about 32K tokens and takes about 45 s to upload and 26 s to answer. A 3-second close-up at 24 fps is about 5.5K tokens.
+
+## Privacy
+
+- Your Gemini key stays in `.env`, which is never committed.
+- In full mode, video and audio go to Google's Gemini API. In local-only mode nothing leaves your computer.
+- Analysis folders are temporary and deleted after two days.
 
 ## Terms
 
 - Gemini API terms require users to be 18 or older, and Google may use free-tier inputs to improve its products. Use public videos only.
 - Downloading may go against YouTube's and Instagram's terms. This tool is for analyzing reference videos, and you are responsible for following each site's rules.
 
+## Development
+
+```
+.venv\Scripts\pip install -e .[dev]
+.venv\Scripts\python -m pytest              # offline tests
+set VB_LIVE=1 && .venv\Scripts\python -m pytest   # also the live tests (network and Gemini quota)
+```
+
 ## License
 
-MIT. See `LICENSE`.
+MIT. See `LICENSE`. Third-party licenses are listed in `THIRD_PARTY_LICENSES.md`.

@@ -8,15 +8,16 @@ import pytest
 from mcp import Client
 from mcp.client.stdio import StdioServerParameters
 
-TOOLS = {"analyze", "frames", "measure_track", "ask_gemini", "doctor"}
+TOOLS = {"analyze", "frames", "measure_track", "ask_gemini", "doctor", "queue_status"}
 
 
 def _text(result):
     return next(c.text for c in result.content if getattr(c, "type", "") == "text")
 
 
-def test_s9_tools_list_and_run(clip_30fps):
-    params = StdioServerParameters(command=sys.executable, args=["-m", "video_bridge.mcp_server"])
+def test_s9_tools_list_and_run(clip_30fps, tmp_path):
+    params = StdioServerParameters(command=sys.executable, args=["-m", "video_bridge.mcp_server"],
+                                   env={"VIDEO_BRIDGE_HOME": str(tmp_path)})
 
     async def main():
         async with Client(params, read_timeout_seconds=600) as client:
@@ -42,5 +43,28 @@ def test_s9_tools_list_and_run(clip_30fps):
             ans = json.loads(_text(await client.call_tool(
                 "ask_gemini", {"start": "1", "end": "2", "question": "what plays here?"})))
             assert "Local-only mode" in ans["answer"]
+
+    anyio.run(main)
+
+
+def test_e3_queue_runs_when_the_server_starts(clip_30fps, tmp_path):
+    """A request saved while the PC was off is analyzed when the server starts, and analyze() then reuses it."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "video-bridge-queue.jsonl").write_text(
+        json.dumps({"source": str(clip_30fps), "request": "queued test", "local": True}) + "\n", encoding="utf-8")
+    params = StdioServerParameters(command=sys.executable, args=["-m", "video_bridge.mcp_server"],
+                                   env={"VIDEO_BRIDGE_HOME": str(home)})
+
+    async def main():
+        async with Client(params, read_timeout_seconds=600) as client:
+            for _ in range(240):
+                status = json.loads(_text(await client.call_tool("queue_status", {})))
+                if not status["processing_now"] and status["finished_recently"]:
+                    break
+                await anyio.sleep(1)
+            assert status["waiting"] == [] and status["finished_recently"][0]["status"] == "ok", status
+            res = json.loads(_text(await client.call_tool("analyze", {"source": str(clip_30fps), "local": True})))
+            assert res["status"] == "ok" and res.get("from_queue"), res
 
     anyio.run(main)

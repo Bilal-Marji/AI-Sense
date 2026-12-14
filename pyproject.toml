@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-bridge"
-version = "0.0.1"
+version = "0.1.0"
 description = "Watch and hear any video: timestamped descriptions, beats, frames and speech."
 readme = "README.md"
 license = "MIT"
@@ -26,6 +26,8 @@ dev = ["pytest", "pip-licenses"]
 
 [project.scripts]
 video-bridge-mcp = "video_bridge.mcp_server:main"
+video-bridge-queue = "video_bridge.queue:main"
+video-bridge-doctor = "video_bridge.doctor:main"
 
 [tool.setuptools.packages.find]
 include = ["video_bridge*"]

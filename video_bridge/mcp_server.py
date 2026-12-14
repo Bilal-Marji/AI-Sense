@@ -23,8 +23,9 @@ server = MCPServer("video-bridge", instructions=INSTRUCTIONS)
 KEEP_FOLDERS_S = 2 * 24 * 3600
 MAX_INLINE_SHEETS = 6
 # The last analyzed folder, kept on disk so frames()/ask_gemini() still work after the server restarts.
-STATE_DIR = Path.home() / ".video-bridge"
+STATE_DIR = Path(os.environ.get("VIDEO_BRIDGE_HOME") or Path.home() / ".video-bridge")
 LAST_FOLDER = STATE_DIR / "last_folder.txt"
+_queue_thread = None
 
 
 @server.tool()
@@ -40,8 +41,15 @@ def analyze(source: str, request: str = "", start: str | None = None, end: str |
 
     Takes one to several minutes. Returns the output folder: read MANIFEST.md, then cue_sheet.json, then frames.
     """
+    from video_bridge import queue
     from video_bridge.pipeline import analyze as run
-    res = run(source, request, start, end, local=local, moments=moments or [])
+    done = queue.find_result(source, start, end, local)
+    if done and not moments:
+        # Already analyzed from the queue while the user was away.
+        res = {"status": "ok", "folder": done["folder"], "from_queue": True,
+               "note": f"Analyzed from the queue at {done['finished']} (UTC)."}
+    else:
+        res = run(source, request, start, end, local=local, moments=moments or [])
     if res["status"] == "ok":
         STATE_DIR.mkdir(exist_ok=True)
         LAST_FOLDER.write_text(res["folder"], encoding="utf-8")
@@ -91,6 +99,23 @@ def ask_gemini(start: str, end: str, question: str, fps: float = 24, folder: str
 
 
 @server.tool()
+def queue_status() -> str:
+    """What's waiting in the queue (requests saved while the PC was off) and what finished recently.
+    Queued videos are analyzed automatically when the PC is on; analyze() on the same link then returns
+    the finished result at once."""
+    from video_bridge import queue
+    waiting = [{"source": i["source"], "request": i.get("request", ""), "file": str(p)} for p, i in queue.pending()]
+    recent = []
+    if queue.RESULTS.exists():
+        for line in queue.RESULTS.read_text(encoding="utf-8").splitlines()[-10:]:
+            if r := queue._parse(line, need=("source", "status")):
+                recent.append(r)
+    busy = _queue_thread is not None and _queue_thread.is_alive()
+    return json.dumps({"processing_now": busy, "waiting": waiting, "finished_recently": recent,
+                       "queue_folders": [str(d) for d in queue.queue_dirs()]}, indent=1, ensure_ascii=False)
+
+
+@server.tool()
 def doctor(test_call: bool = True) -> str:
     """Check the setup: Python, ffmpeg, yt-dlp, the Gemini key, and a tiny test call to Gemini. Run it on first
     use and walk the user through anything listed under "todo"."""
@@ -131,9 +156,21 @@ def _clean_old_folders():
             pass
 
 
+def _start_queue():
+    """Work through requests saved while the PC was off, in the background."""
+    global _queue_thread
+    import threading
+    from video_bridge import queue
+    if queue.pending():
+        _queue_thread = threading.Thread(target=queue.process, kwargs={"log": lambda m: print(m, file=sys.stderr)},
+                                         daemon=True, name="video-bridge-queue")
+        _queue_thread.start()
+
+
 def main():
     _tools_on_path()
     _clean_old_folders()
+    _start_queue()
     server.run("stdio")
 
 

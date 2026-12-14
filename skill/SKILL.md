@@ -7,7 +7,7 @@ description: Watch and listen to videos. Use this whenever a message contains a 
 
 The video-bridge MCP server lets you see and hear a video. Gemini watches and listens and writes down what it perceives. The user's PC measures exact timing: beats, hits, cuts, motion and every frame. Use both: Gemini tells you **what** happens, and the PC tells you **when**, to the frame.
 
-Tools: `analyze`, `frames`, `ask_gemini`, `measure_track`, `doctor`.
+Tools: `analyze`, `frames`, `ask_gemini`, `measure_track`, `queue_status`, `doctor`.
 
 ## When a video shows up
 
@@ -78,10 +78,13 @@ When the user calls a video private, personal or confidential, or says not to up
 If the video-bridge tools are missing, or a call fails because the server can't be reached, the user's PC is probably off or the server isn't running.
 
 1. Say so plainly: "I can't reach Video Bridge on your PC right now, so I haven't watched this."
-2. Queue the request so it runs when the PC is back. Write one JSON line to `video-bridge-queue.jsonl` in the user's Google Drive (top level) if you have a Drive connector, or in `~/.video-bridge/` if you can write files on their computer:
+2. Queue the request so it runs when the PC is back. Add one JSON line (a plain-text file, not a Google Doc) named `video-bridge-queue.jsonl` in the top level of the user's Google Drive if you have a Drive connector, or in `~/.video-bridge/` if you can write files on their computer:
    `{"source": "<link>", "request": "<their words>", "start": null, "end": null, "local": false, "added": "<ISO time>"}`
    If you can do neither, tell the user to send the link again once the PC is on.
+   The PC works through the queue when it's back on. Results of a Drive request are also copied to the `Video Bridge results` folder in Drive, so you can read `MANIFEST.md` and `cue_sheet.json` there later.
 3. Don't describe the video, and don't answer from its title, caption or what you might already know about it. Saying you watched something you didn't is the one thing that must never happen.
+
+When the user comes back to a queued video, call `analyze` with the same link and times: a finished queued run comes back at once (`from_queue`). `queue_status` lists what is still waiting and what finished.
 
 ## First use and setup
 
