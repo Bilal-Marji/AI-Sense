@@ -55,7 +55,7 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
 
         try:
             t = time.time()
-            got = download(source, out / "media", start, end)
+            got = download(source, out / "media", start, end, info.duration)
             run["steps"]["download"] = round(time.time() - t, 1)
             run["download"] = {"method": got.method, "offset": got.offset, "has_audio": got.has_audio,
                                "video_1080": str(got.video_1080), "video_720": str(got.video_720)}

@@ -74,15 +74,18 @@ def test_s2_short_videos_download_whole(url, tmp_path):
 
 
 @live
-def test_s2_youtube_window_only(tmp_path):
+@pytest.mark.parametrize("know_length", [True, False], ids=["whole-then-cut", "window-only"])
+def test_s2_youtube_window_only(tmp_path, know_length):
     url = "https://www.youtube.com/watch?v=aqz-KE-bpKQ"
     info = probe(url)
     assert info.duration > 500
     start, end = parse_time("2:00"), parse_time("2:30")
     assert choose_mode(info, start, end) == "window"
-    d = download(url, tmp_path, start, end)
+    d = download(url, tmp_path, start, end, info.duration if know_length else None)
     height, duration, _ = _stream(d.video_1080)
     assert d.offset == 120 and abs(duration - 30) < 1.5 and height == 1080
+    assert ("window cut on the PC" in d.method) == know_length
+    assert [p.name for p in tmp_path.glob("source_1080*")] == [d.video_1080.name]  # whole video not kept
 
 
 @live
@@ -105,12 +108,15 @@ def silent_clip(clip_30fps, tmp_path):
 
 
 def _fake_routes(monkeypatch, clips):
-    """Each yt-dlp route in turn 'downloads' the next clip (None = that route failed)."""
+    """Each yt-dlp route in turn 'downloads' the next clip (None = that route failed).
+    Returns the list of (start, end) each route was asked for."""
     import shutil as sh
     from video_bridge import download as dl
     queue = list(clips)
+    asked = []
 
     def fake(url, out_dir, start, end, browser, audio=False):
+        asked.append((start, end))
         clip = queue.pop(0) if queue else None
         if clip is None:
             return None, "blocked"
@@ -123,6 +129,7 @@ def _fake_routes(monkeypatch, clips):
     monkeypatch.setattr(dl, "_browsers", lambda: ("firefox", "edge"))
     monkeypatch.delenv("COBALT_URL", raising=False)
     monkeypatch.delenv("VIDEO_BRIDGE_COOKIES", raising=False)
+    return asked
 
 
 def test_soundless_download_tries_cookies_for_sound(monkeypatch, tmp_path, silent_clip, clip_30fps):
@@ -137,3 +144,21 @@ def test_soundless_copy_is_used_when_nothing_better(monkeypatch, tmp_path, silen
     _fake_routes(monkeypatch, [silent_clip, None, None])
     got = download("https://www.instagram.com/reel/x/", tmp_path / "media")
     assert not got.has_audio and got.method == "yt-dlp (no sound)" and got.video_1080.exists()
+
+
+def test_window_of_a_video_under_an_hour_is_cut_from_the_whole_download(monkeypatch, tmp_path, clip_30fps):
+    asked = _fake_routes(monkeypatch, [clip_30fps])
+    media = tmp_path / "media"
+    got = download("https://www.youtube.com/watch?v=x", media, start=2, end=5, duration=10)
+    assert asked == [(None, None)]  # the whole video, not --download-sections
+    assert got.offset == 2 and abs(_stream(got.video_1080)[1] - 3) < 0.2 and abs(_stream(got.video_720)[1] - 3) < 0.2
+    assert got.method == "yt-dlp (whole video, window cut on the PC)"
+    assert sorted(p.name for p in media.iterdir()) == sorted([got.video_1080.name, got.video_720.name])
+
+
+@pytest.mark.parametrize("duration", [None, 3601], ids=["length-unknown", "over-an-hour"])
+def test_window_of_a_long_or_unknown_video_downloads_only_the_window(monkeypatch, tmp_path, clip_30fps, duration):
+    asked = _fake_routes(monkeypatch, [clip_30fps])
+    got = download("https://www.youtube.com/watch?v=x", tmp_path / "media", start=2, end=5, duration=duration)
+    assert asked == [(2, 5)]
+    assert got.offset == 2 and got.method == "yt-dlp"

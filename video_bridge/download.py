@@ -13,6 +13,11 @@ from video_bridge.probe import is_local
 
 # Used when the user gives a start time but no end.
 DEFAULT_WINDOW_S = 300
+# A window of a video up to this long is cut on the PC from a whole download. yt-dlp's own downloader is far
+# faster than --download-sections, which streams the window through ffmpeg at about 2x real time: for a 5 min
+# window of a 40 min YouTube video, 18 s for the whole video (108 MB) + 31 s to cut, against 158 s.
+# Longer videos, or ones of unknown length, still download just the window.
+WHOLE_DOWNLOAD_MAX_S = 3600
 # Firefox first: on Windows, yt-dlp can't decrypt Chrome cookies, and Edge locks its cookie file while open.
 COOKIE_BROWSERS = ("firefox", "chrome", "edge")
 FORMAT = "bv*[height<=1080]+ba/b[height<=1080]/bv*+ba/b"
@@ -36,8 +41,9 @@ class Downloaded:
     has_audio: bool = True
 
 
-def download(source: str, out_dir: Path, start: float | None = None, end: float | None = None) -> Downloaded:
-    """Get a 1080p copy for local frames and a 720p copy for Gemini."""
+def download(source: str, out_dir: Path, start: float | None = None, end: float | None = None,
+             duration: float | None = None) -> Downloaded:
+    """Get a 1080p copy for local frames and a 720p copy for Gemini. duration: the video's length, if known."""
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
     ffmpeg = _ffmpeg()
@@ -54,15 +60,19 @@ def download(source: str, out_dir: Path, start: float | None = None, end: float 
         return Downloaded(src, _make_720(ffmpeg, src, out_dir), start or 0.0, "local file", has_audio=has_audio(src))
 
     attempts: list[str] = []
-    path, method = _fetch(source, out_dir, start, end, attempts)
+    whole = start is not None and duration is not None and duration <= WHOLE_DOWNLOAD_MAX_S
+    path, method = _fetch(source, out_dir, None if whole else start, None if whole else end, attempts)
     if path is None:
         tried = "\n".join(f"  - {a}" for a in attempts)
         raise NeedLocalFile(
             f"I couldn't download {source}.\nTried:\n{tried}\n"
             "Please send the video as a local file (a screen recording or a saved copy) and give me its path."
         )
-    if method == "cobalt" and start is not None:
-        path = _cut(ffmpeg, path, out_dir / "source_1080.mp4", start, end)
+    if start is not None and (whole or method == "cobalt"):
+        full = path
+        path = _cut(ffmpeg, full, out_dir / "source_1080.mp4", start, end)
+        full.unlink(missing_ok=True)  # the whole video can be large; only the window is used from here
+        method += " (whole video, window cut on the PC)"
     return Downloaded(path, _make_720(ffmpeg, path, out_dir), start or 0.0, method, attempts,
                       has_audio=has_audio(path))
 
