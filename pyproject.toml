@@ -18,6 +18,7 @@ dependencies = [
     "google-genai",
     "python-dotenv",
     "mcp",
+    "segno",
 ]
 
 [project.optional-dependencies]

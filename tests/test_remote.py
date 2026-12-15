@@ -46,24 +46,43 @@ def _call(url, data=None, headers=None, method=None):
         return e.code, e.headers, e.read().decode()
 
 
+TOTP_SECRET = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+
+
 @pytest.fixture
-def server(tmp_path):
-    with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
-        port = s.getsockname()[1]
-    store = tmp_path / "auth.json"
-    srv = remote.build_server(PUBLIC, PASSPHRASE, store)
-    app = srv.streamable_http_app(transport_security=remote.transport_security(PUBLIC, port))
-    uv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning"))
-    t = threading.Thread(target=uv.run, daemon=True)
-    t.start()
-    for _ in range(100):
-        if uv.started:
-            break
-        time.sleep(0.05)
-    yield {"base": f"http://127.0.0.1:{port}", "store": store, "port": port}
-    uv.should_exit = True
-    t.join(5)
+def start_server(tmp_path):
+    """Starts the app main() serves (address check included) on a free local port. Logins are open unless
+    open_login=False; totp=True also asks for the authenticator code."""
+    running = []
+
+    def start(open_login=True, totp=False):
+        with socket.socket() as s:
+            s.bind(("127.0.0.1", 0))
+            port = s.getsockname()[1]
+        store, window = tmp_path / f"auth{port}.json", tmp_path / f"open{port}.txt"
+        if open_login:
+            remote_auth.open_logins(window)
+        app = remote.build_app(PUBLIC, PASSPHRASE, port, store, TOTP_SECRET if totp else None, window)
+        uv = uvicorn.Server(uvicorn.Config(app, host="127.0.0.1", port=port, log_level="warning",
+                                           forwarded_allow_ips="127.0.0.1"))
+        t = threading.Thread(target=uv.run, daemon=True)
+        t.start()
+        for _ in range(100):
+            if uv.started:
+                break
+            time.sleep(0.05)
+        running.append((uv, t))
+        return {"base": f"http://127.0.0.1:{port}", "store": store, "port": port, "window": window}
+
+    yield start
+    for uv, t in running:
+        uv.should_exit = True
+        t.join(5)
+
+
+@pytest.fixture
+def server(start_server):
+    return start_server()
 
 
 def _register(base):
@@ -85,9 +104,15 @@ def _login_page(base, client_id, verifier="v" * 50, state="xyz"):
     return urllib.parse.parse_qs(login.query)["request"][0]
 
 
-def _log_in(base, client_id, verifier="v" * 50):
+def _now_code(step_offset=0):
+    step = int(time.time() // remote_auth.TOTP_STEP) + step_offset
+    return remote_auth.totp_code(remote_auth.totp_key(TOTP_SECRET), step)
+
+
+def _log_in(base, client_id, verifier="v" * 50, code=None):
     rid = _login_page(base, client_id, verifier)
-    status, headers, _ = _call(base + remote_auth.LOGIN_PATH, {"request": rid, "passphrase": PASSPHRASE})
+    form = {"request": rid, "passphrase": PASSPHRASE, **({"code": code} if code else {})}
+    status, headers, _ = _call(base + remote_auth.LOGIN_PATH, form)
     assert status == 302
     back = urllib.parse.urlparse(headers["Location"])
     assert back._replace(query="").geturl() == REDIRECT
@@ -208,6 +233,115 @@ def test_other_hosts_are_refused(server):
 def test_short_passphrase_is_refused(tmp_path):
     with pytest.raises(ValueError):
         remote_auth.PassphraseProvider("short", tmp_path / "a.json", PUBLIC)
+
+
+# ---- login hardening: closed logins, authenticator code, Anthropic's addresses only ----
+
+def test_totp_matches_the_rfc_6238_test_vectors():
+    key = b"12345678901234567890"  # RFC 6238 appendix B, SHA-1
+    for t, want in ((59, "94287082"), (1111111109, "07081804"), (1234567890, "89005924"), (2000000000, "69279037")):
+        assert remote_auth.totp_code(key, t // 30, digits=8) == want
+    assert remote_auth.totp_key(TOTP_SECRET) == base64.b32decode(TOTP_SECRET)
+    for bad in ("not base32!", "ABCD"):
+        with pytest.raises(ValueError):
+            remote_auth.totp_key(bad)
+
+
+def test_login_needs_the_authenticator_code_and_each_code_works_once(start_server):
+    srv = start_server(totp=True)
+    base = srv["base"]
+    client_id = _register(base)
+    rid = _login_page(base, client_id)
+    status, _, text = _call(base + remote_auth.LOGIN_PATH, {"request": rid, "passphrase": PASSPHRASE})
+    assert status == 401 and "code is wrong" in text, "the passphrase alone isn't enough"
+    wrong = str((int(_now_code()) + 1) % 1_000_000).zfill(6)
+    assert _call(base + remote_auth.LOGIN_PATH, {"request": rid, "passphrase": PASSPHRASE, "code": wrong})[0] == 401
+    code = _now_code()
+    assert _call(base + remote_auth.LOGIN_PATH,
+                 {"request": rid, "passphrase": "wrong passphrase!", "code": code})[0] == 401
+    status, headers, _ = _call(base + remote_auth.LOGIN_PATH, {"request": rid, "passphrase": PASSPHRASE, "code": code})
+    assert status == 302 and "code=" in headers["Location"]
+
+    # A second login with the same code (someone who watched it being typed) is refused.
+    remote_auth.open_logins(srv["window"])
+    rid = _login_page(base, _register(base))
+    assert _call(base + remote_auth.LOGIN_PATH, {"request": rid, "passphrase": PASSPHRASE, "code": code})[0] == 401
+    assert "code" in _call(f"{base}{remote_auth.LOGIN_PATH}?request={rid}")[2], "the page asks for the code"
+
+
+def test_new_logins_are_closed_unless_opened_and_close_after_one(start_server):
+    srv = start_server(open_login=False)
+    base = srv["base"]
+    body = json.dumps({"redirect_uris": [REDIRECT], "token_endpoint_auth_method": "none"}).encode()
+    status, _, text = _call(base + "/register", body, {"Content-Type": "application/json"})
+    assert status == 400 and "open-login" in text, "nobody can register while logins are closed"
+
+    remote_auth.open_logins(srv["window"], minutes=5)
+    client_id = _register(base)
+    tokens = _log_in(base, client_id)
+    assert not srv["window"].exists(), "one successful login closes the window"
+    status, _, _ = _call(base + "/register", body, {"Content-Type": "application/json"})
+    assert status == 400
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(b"v" * 50).digest()).rstrip(b"=").decode()
+    q = urllib.parse.urlencode({"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT,
+                                "code_challenge": challenge, "code_challenge_method": "S256", "state": "s"})
+    status, headers, _ = _call(f"{base}/authorize?{q}")
+    assert status == 302 and "error=access_denied" in headers["Location"], "no passphrase page while closed"
+    assert _call(f"{base}{remote_auth.LOGIN_PATH}?request=x")[0] == 403
+
+    # Already connected clients keep working: tool calls and the hourly token refresh.
+    _initialize(base, tokens["access_token"])
+    status, _, _ = _call(base + "/token", {"grant_type": "refresh_token", "refresh_token": tokens["refresh_token"],
+                                           "client_id": client_id})
+    assert status == 200
+
+    remote_auth.open_logins(srv["window"], minutes=-1)  # a window that already ended
+    assert _call(base + "/register", body, {"Content-Type": "application/json"})[0] == 400
+
+
+def _from(ip, extra=None):
+    return {"X-Forwarded-For": ip, **(extra or {})}
+
+
+def test_only_anthropic_addresses_reach_tools_and_tokens(server):
+    base = server["base"]
+    outsider, anthropic = "203.0.113.9", "160.79.106.179"
+    mcp_headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
+    init = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}).encode()
+    assert _call(base + "/mcp", init, _from(outsider, mcp_headers))[0] == 403
+    assert _call(base + "/token", {"grant_type": "refresh_token", "refresh_token": "x"}, _from(outsider))[0] == 403
+    assert _call(base + "/register", b"{}", _from(outsider, {"Content-Type": "application/json"}))[0] == 403
+    # Claiming to be Anthropic doesn't help: the address the tunnel adds last is the one that counts.
+    assert _call(base + "/mcp", init, _from(f"{anthropic}, {outsider}", mcp_headers))[0] == 403
+    # From Anthropic's range the request gets through to the login check (401: no token yet).
+    assert _call(base + "/mcp", init, _from(anthropic, mcp_headers))[0] == 401
+    assert _call(base + "/mcp", init, _from("153.61.216.4", mcp_headers))[0] == 401
+    # The browser's pages stay open to everyone.
+    assert _call(base + "/.well-known/oauth-authorization-server", headers=_from(outsider))[0] == 200
+    client_id = _register(base)
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(b"v" * 50).digest()).rstrip(b"=").decode()
+    q = urllib.parse.urlencode({"response_type": "code", "client_id": client_id, "redirect_uri": REDIRECT,
+                                "code_challenge": challenge, "code_challenge_method": "S256", "state": "s"})
+    status, headers, _ = _call(f"{base}/authorize?{q}", headers=_from(outsider))
+    assert status == 302 and remote_auth.LOGIN_PATH in headers["Location"]
+
+
+@pytest.mark.parametrize("raw, want", [("", remote.ANTHROPIC_IPS), ("any", None), ("10.0.0.0/8, 1.2.3.4/32", ("10.0.0.0/8", "1.2.3.4/32"))])
+def test_allowed_addresses_from_env(monkeypatch, raw, want):
+    monkeypatch.setenv("VIDEO_BRIDGE_ALLOWED_IPS", raw)
+    assert remote.allowed_networks() == want
+    gate = remote.OnlyFrom(None, want)
+    assert gate.allows("127.0.0.1") and gate.allows("::1")
+    assert gate.allows("203.0.113.9") == (want is None)
+
+
+def test_setting_the_totp_secret_keeps_the_rest_of_env(tmp_path):
+    env = tmp_path / ".env"
+    env.write_text("GEMINI_API_KEY=abc\n# VIDEO_BRIDGE_TOTP_SECRET=example\nVIDEO_BRIDGE_TOTP_SECRET=OLD\n")
+    remote._set_env_line(env, "VIDEO_BRIDGE_TOTP_SECRET", "NEW")
+    assert env.read_text() == "GEMINI_API_KEY=abc\n# VIDEO_BRIDGE_TOTP_SECRET=example\nVIDEO_BRIDGE_TOTP_SECRET=NEW\n"
+    remote._set_env_line(env, "OTHER", "1")
+    assert env.read_text().endswith("OTHER=1\n")
 
 
 # ---- the chat versions of the tools ----

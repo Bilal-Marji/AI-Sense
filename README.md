@@ -103,17 +103,26 @@ The regular Claude chat (claude.ai and the Claude app) can use Video Bridge too,
    tailscale funnel --bg 8765
    ```
    The first time, it gives you a link to turn on Funnel for your account. It prints the address, like `https://your-pc.your-tailnet.ts.net`. Put that in `.env` as `VIDEO_BRIDGE_PUBLIC_URL`.
-3. **Server.** Start it from the repo folder (and leave it running):
+3. **Authenticator code.** Run this yourself in a terminal (not through Claude), and scan the QR code it shows with an authenticator app (Google Authenticator, Microsoft Authenticator, 2FAS, Aegis):
    ```
-   .venv\Scripts\python -m video_bridge.remote
+   .venv\Scripts\video-bridge-remote setup-2fa
    ```
-4. **Connect Claude.** In claude.ai, Settings > Connectors > Add custom connector, with the URL `https://your-pc.your-tailnet.ts.net/mcp`. A Video Bridge page opens and asks for the passphrase. The connector then works in every chat, on every device.
-5. **Skill.** Upload `dist/video-bridge-chat-skill.zip` in claude.ai under Settings > Capabilities > Skills. Build it with:
+   It saves the secret in `.env` and checks one code from the app. Logging in then needs the passphrase and the app's 6-digit code.
+4. **Server.** Start it from the repo folder (and leave it running):
+   ```
+   .venv\Scripts\video-bridge-remote
+   ```
+5. **Connect Claude.** New logins are closed unless you open them on the PC. Open them for 15 minutes:
+   ```
+   .venv\Scripts\video-bridge-remote open-login
+   ```
+   Then in claude.ai, Settings > Connectors > Add custom connector, with the URL `https://your-pc.your-tailnet.ts.net/mcp`. A Video Bridge page opens and asks for the passphrase and the code. After one successful login, new logins close again. The connector then works in every chat, on every device.
+6. **Skill.** Upload `dist/video-bridge-chat-skill.zip` in claude.ai under Settings > Capabilities > Skills. Build it with:
    ```
    powershell Compress-Archive -Path chat-skill\video-bridge -DestinationPath dist\video-bridge-chat-skill.zip -Force
    ```
 
-In chat, results come back inside the replies (the cue sheet and contact sheets first; `read_result` for the transcript, beats and the rest), and `measure_track` takes a link to the song. The connector only accepts web links, and only reads Video Bridge's own analysis folders. Anyone who has your passphrase can make your PC download videos and spend your Gemini quota, so keep it private. Clients and tokens (hashed) are kept in `~/.video-bridge/remote_auth.json`; delete it to log every device out.
+In chat, results come back inside the replies (the cue sheet and contact sheets first; `read_result` for the transcript, beats and the rest), and `measure_track` takes a link to the song. The connector only accepts web links, and only reads Video Bridge's own analysis folders. Tool calls are answered only from Anthropic's published addresses (claude.ai's servers make them, not your phone); the login page stays reachable from any browser, but only while you've opened logins. Anyone who has your passphrase and your authenticator could make your PC download videos and spend your Gemini quota, so keep both private. Clients and tokens (hashed) are kept in `~/.video-bridge/remote_auth.json`; delete it to log every device out. If you ever need to log in again (a new device's claude.ai session, or after 90 days unused), run `open-login` first.
 
 ## When your PC is off
 
@@ -143,7 +152,7 @@ A 5-minute clip at 1 fps is about 32K tokens and takes about 45 s to upload and 
 
 - Your Gemini key stays in `.env`, which is never committed.
 - In full mode, video and audio go to Google's Gemini API. In local-only mode nothing leaves your computer.
-- Analysis folders are temporary and deleted after two days.
+- Analysis folders are temporary: the video and frames are deleted after an hour without use (`VIDEO_BRIDGE_KEEP_MEDIA_MIN`), and the rest after two days.
 
 ## Terms
 
