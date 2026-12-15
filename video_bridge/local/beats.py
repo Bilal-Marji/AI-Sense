@@ -33,7 +33,7 @@ def load_audio(path: Path) -> np.ndarray:
 def beats(y: np.ndarray, offset: float = 0.0, onset_list: list[dict] | None = None) -> dict:
     """Beat grid. Beats are snapped to nearby onsets, which are timed more finely."""
     onset_list = onsets(y) if onset_list is None else onset_list
-    _, frames = librosa.beat.beat_track(y=y, sr=SR, hop_length=BEAT_HOP)
+    _, frames = librosa.beat.beat_track(y=y, sr=SR, hop_length=BEAT_HOP, bpm=bar_tempo(y))
     times = librosa.frames_to_time(frames, sr=SR, hop_length=BEAT_HOP)
     on_t = np.array([o["t"] for o in onset_list])
     times = np.array([_snap(t, on_t) for t in times])
@@ -61,6 +61,30 @@ def beats(y: np.ndarray, offset: float = 0.0, onset_list: list[dict] | None = No
         if len(gaps_ms) else None,
         "beats": [round(float(t) + offset, 3) for t in times],
     }
+
+
+# Tempos the beat period is looked for in. The half-time check in beats() can double the result.
+TEMPO_RANGE = (60.0, 200.0)
+
+
+def bar_tempo(y: np.ndarray) -> float | None:
+    """The tempo whose beat period also repeats at 2 and 4 beats (half a bar, a bar).
+
+    librosa's own estimate picks the single strongest repeat, nudged towards 120 BPM. With hi-hats on every 16th
+    (trap), the hits repeat about equally every 3, 4 and 5 sixteenths, and it picked 5 sixteenths: 140 BPM read as
+    112, and 150 as 119.5, with uneven beat gaps (synthetic trap loops, 2026-12-15). Only the real beat also lines
+    up with the bar, where the clap and kick pattern repeats. Returns None (librosa decides) if there's no pulse.
+    """
+    env = librosa.onset.onset_strength(y=y, sr=SR, hop_length=ONSET_HOP)
+    ac = librosa.autocorrelate(env - env.mean())
+    if len(ac) < 2 or ac[0] <= 0:
+        return None
+    ac = ac / ac[0]
+    frames_per_min = SR / ONSET_HOP * 60
+    bpms = np.arange(*TEMPO_RANGE, 0.1)
+    lags = np.arange(len(ac))
+    score = sum(np.interp(m * frames_per_min / bpms, lags, ac, right=0.0) for m in (1, 2, 4))
+    return float(bpms[np.argmax(score)]) if score.max() > 0 else None
 
 
 # Spectral flux (log-mel, so roughly independent of volume) measured on test sounds: steady tones and
