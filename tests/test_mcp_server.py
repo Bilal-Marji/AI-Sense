@@ -68,3 +68,41 @@ def test_e3_queue_runs_when_the_server_starts(clip_30fps, tmp_path):
             assert res["status"] == "ok" and res.get("from_queue"), res
 
     anyio.run(main)
+
+
+def test_analyze_answers_before_the_client_timeout(clip_30fps, tmp_path):
+    """Cloud sessions cut tool calls off at 60 s. analyze() answers "running" in time, keeps working, and a repeat
+    call with the same arguments picks up the same job and returns its result."""
+    params = StdioServerParameters(command=sys.executable, args=["-m", "video_bridge.mcp_server"],
+                                   env={"VIDEO_BRIDGE_HOME": str(tmp_path), "MCP_TOOL_TIMEOUT": "60000",
+                                        "VIDEO_BRIDGE_WAIT_S": "1"})
+    args = {"source": str(clip_30fps), "request": "timeout test", "local": True}
+
+    async def main():
+        async with Client(params, read_timeout_seconds=60) as client:
+            first = json.loads(_text(await client.call_tool("analyze", args)))
+            assert first["status"] == "running", first
+            calls = 1
+            while True:
+                res = json.loads(_text(await client.call_tool("analyze", args)))
+                calls += 1
+                if res["status"] != "running":
+                    break
+                assert res["elapsed_s"] >= first["elapsed_s"]
+                assert calls < 300
+            assert res["status"] == "ok" and res["mode"] == "local-only", res
+            again = json.loads(_text(await client.call_tool("analyze", args)))
+            assert again["folder"] == res["folder"]
+
+    anyio.run(main)
+
+
+def test_wait_follows_the_client_timeout(monkeypatch):
+    from video_bridge import mcp_server
+    monkeypatch.delenv("VIDEO_BRIDGE_WAIT_S", raising=False)
+    monkeypatch.delenv("MCP_TOOL_TIMEOUT", raising=False)
+    assert mcp_server._wait_s() == 45
+    monkeypatch.setenv("MCP_TOOL_TIMEOUT", "60000")
+    assert mcp_server._wait_s() == 45
+    monkeypatch.setenv("MCP_TOOL_TIMEOUT", "600000")
+    assert mcp_server._wait_s() == 300

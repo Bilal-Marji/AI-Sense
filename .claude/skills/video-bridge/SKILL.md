@@ -24,6 +24,7 @@ It takes one to a few minutes, so tell the user you're watching it, then wait.
 ### What analyze can return
 
 - `"status": "ok"`: read the folder (next section).
+- `"status": "running"`: it's still working. Call `analyze` again with exactly the same arguments to keep waiting; the work carries on in between and nothing is redone. Repeat until it returns something else.
 - `"status": "choose_window"`: the video is long and no time was given. It returns the chapters and, when the video has speech, `transcript.json` (everything said, with times). Use them to find the part the request is about and call again with `start`/`end` (a few minutes at most). If it's still unclear which part they mean, show the user the likely options and ask.
 - `"partial": "gemini_only"` (with status ok): the site blocked the download, so only Gemini's half came back. You have Gemini's descriptions of the picture and sound, but no measured times, frames, transcript or close-ups, and Gemini's times can be a second or more off. Say so in your answer. `ask_gemini` still works; `frames` doesn't.
 - `"status": "need_file"`: the site blocked the download. Ask the user to download the video and give you the file path, then analyze that.

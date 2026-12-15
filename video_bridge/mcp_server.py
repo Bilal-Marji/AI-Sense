@@ -5,6 +5,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -28,6 +29,23 @@ MAX_INLINE_SHEETS = 6
 STATE_DIR = Path(os.environ.get("VIDEO_BRIDGE_HOME") or Path.home() / ".video-bridge")
 LAST_FOLDER = STATE_DIR / "last_folder.txt"
 _queue_thread = None
+# Running analyses. analyze() answers before the client's tool timeout and the job keeps going here; calling
+# analyze() again with the same arguments picks it up instead of starting over.
+_jobs = {}
+_jobs_lock = threading.Lock()
+KEEP_DONE_JOBS_S = 3600
+
+
+def _wait_s():
+    """How long one analyze() call may wait: under the client's tool timeout (MCP_TOOL_TIMEOUT, in ms, which
+    Claude Code passes on to this server), with margin. Unknown timeout: 45 s, safe under the common 60 s."""
+    if override := os.environ.get("VIDEO_BRIDGE_WAIT_S"):
+        return float(override)
+    try:
+        limit = float(os.environ["MCP_TOOL_TIMEOUT"]) / 1000
+    except (KeyError, ValueError):
+        return 45.0
+    return max(10.0, min(limit - 15, 300.0))
 
 
 @server.tool()
@@ -41,9 +59,42 @@ def analyze(source: str, request: str = "", start: str | None = None, end: str |
     video. local: true when the user says the video is private, or must not be uploaded. moments: times the user
     pointed at ("the drop at 1:12"), for frame-by-frame close-ups.
 
-    Takes one to several minutes. Returns the output folder: read MANIFEST.md, then cue_sheet.json, then frames.
+    Takes one to several minutes. If it returns status "running", call it again with the same arguments to keep
+    waiting (the work continues in between). Returns the output folder: read MANIFEST.md, then cue_sheet.json,
+    then frames.
     """
     cloud.wait_ready()
+    key = json.dumps([source, request, start, end, local, moments or []])
+    with _jobs_lock:
+        now = time.time()
+        for k in [k for k, j in _jobs.items() if j["done"].is_set() and now - j["finished"] > KEEP_DONE_JOBS_S]:
+            del _jobs[k]
+        job = _jobs.get(key)
+        if job is None or job.get("error"):
+            job = {"done": threading.Event(), "started": now, "finished": 0, "result": None, "error": None}
+            _jobs[key] = job
+            threading.Thread(target=_run_job, args=(job, source, request, start, end, local, moments or []),
+                             daemon=True, name="video-bridge-analyze").start()
+    if not job["done"].wait(_wait_s()):
+        return json.dumps({
+            "status": "running", "elapsed_s": round(time.time() - job["started"]),
+            "note": "Still watching. Call analyze again with exactly the same arguments to keep waiting; "
+                    "the work continues in between and nothing is redone. Tell the user it's still going."}, indent=1)
+    if job["error"]:
+        raise RuntimeError(job["error"])
+    return job["result"]
+
+
+def _run_job(job, source, request, start, end, local, moments):
+    try:
+        job["result"] = _analyze_now(source, request, start, end, local, moments)
+    except Exception as e:  # reported by the next analyze() call
+        job["error"] = f"{type(e).__name__}: {e}"
+    job["finished"] = time.time()
+    job["done"].set()
+
+
+def _analyze_now(source, request, start, end, local, moments):
     from video_bridge import queue
     from video_bridge.pipeline import analyze as run
     done = queue.find_result(source, start, end, local)
@@ -52,11 +103,10 @@ def analyze(source: str, request: str = "", start: str | None = None, end: str |
         res = {"status": "ok", "folder": done["folder"], "from_queue": True,
                "note": f"Analyzed from the queue at {done['finished']} (UTC)."}
     else:
-        res = run(source, request, start, end, local=local, moments=moments or [])
+        res = run(source, request, start, end, local=local, moments=moments)
     if res["status"] == "ok":
         STATE_DIR.mkdir(exist_ok=True)
         LAST_FOLDER.write_text(res["folder"], encoding="utf-8")
-    if res["status"] == "ok":
         res["read_first"] = [str(Path(res["folder"]) / "MANIFEST.md"), str(Path(res["folder"]) / "cue_sheet.json")]
         sheet = json.loads((Path(res["folder"]) / "cue_sheet.json").read_text(encoding="utf-8"))
         res["gemini_summary"] = sheet["summary"]
