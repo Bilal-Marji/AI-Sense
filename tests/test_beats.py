@@ -134,6 +134,16 @@ def test_s4_real_song(tmp_path):
     assert summary["bpm"] == pytest.approx(113, rel=0.01)
 
 
+@live
+def test_real_trap_song(tmp_path):
+    """Mask Off is about 150 BPM (felt at 75). Before bar_tempo() its 16th hi-hats made it read 100.5."""
+    from video_bridge.download import download
+
+    d = download("https://www.youtube.com/watch?v=xvZqHgFz51I", tmp_path, 60, 120)
+    summary = measure(d.video_1080, tmp_path, d.offset)
+    assert any(abs(x - m) / m < 0.02 for x in (summary["bpm"], summary["alt_bpm"]) for m in (150, 75)), summary["bpm"]
+
+
 def test_steady_tone_has_no_hits(tmp_path):
     """A steady sine has nothing to hit on; it used to report 150 'onsets' scaled up to full strength."""
     wav = tmp_path / "sine.wav"
