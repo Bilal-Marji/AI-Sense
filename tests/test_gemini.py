@@ -72,6 +72,31 @@ def test_all_busy_waits_then_gives_up(monkeypatch):
     assert len(g.client.models.seen) == 6  # three models, two rounds
 
 
+@pytest.mark.parametrize("code", [504, 500, 502])
+def test_server_error_moves_to_next_model_without_retrying(monkeypatch, code):
+    """E2 on the PC: the audio pass got 504 DEADLINE_EXCEEDED and failed outright instead of trying the next model."""
+    g = _gemini([code], monkeypatch)
+    res = g.generate(VIDEO, "p")
+    assert g.client.models.seen == ["gemini-4-hydrogen", "gemini-3.8-flash"] and res.model == "gemini-3.8-flash"
+
+
+def test_failed_attempts_say_how_long_they_took(monkeypatch):
+    clock = [1000.0]
+
+    class SlowModels(FakeModels):
+        def generate_content(self, model, contents, config):
+            clock[0] += 92 if self.codes else 5
+            return super().generate_content(model, contents, config)
+
+    g = _gemini([504], monkeypatch)
+    g.client.models = SlowModels([504])
+    monkeypatch.setattr(gc.time, "time", lambda: clock[0])
+    res = g.generate(VIDEO, "p")
+    assert res.failures == ["gemini-4-hydrogen: 504 X after 92 s"]
+    assert g.calls[0] == {"model": "gemini-4-hydrogen", "ok": False, "error": 504, "seconds": 92.0}
+    assert g.calls[1]["ok"] and g.calls[1]["seconds"] == 5.0
+
+
 def test_other_errors_are_raised(monkeypatch):
     g = _gemini([400], monkeypatch)
     with pytest.raises(gc.errors.APIError):

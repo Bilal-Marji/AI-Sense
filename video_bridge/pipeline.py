@@ -1,6 +1,7 @@
 """The full analyze() run: probe, download, then Gemini and the PC side at the same time, then merge."""
 
 import json
+import re
 import tempfile
 import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
@@ -120,6 +121,28 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
            "note": modes.LOCAL_ONLY_NOTE if mode == modes.LOCAL_ONLY else None}
     if not got.has_audio:
         res["no_sound"] = True
+    return with_next_step(res, request)
+
+
+# Words that mean the user wants something built from the video, not just explained.
+_MAKE = re.compile(r"\b(make|making|remake|recreate|re-create|replicate|rebuild|build|create|copy|script|"
+                   r"blender|resolve|after effects|premiere|template|my edit|my music|my track|my footage)\b", re.I)
+
+MAKE_NOTE = (
+    "Before you build anything: unless the user already said which music and which footage or images to use, your "
+    "next reply is a short summary of what this part of the video makes, then that question. Ask even if the video "
+    "is a tutorial with no music, even if the audio pass failed, and even if you could use placeholders: placeholders "
+    "for their images, logo or footage count as building without asking. When they send music, run measure_track on "
+    "it and time the build to their beats. Only build on the video's own timing if they say there's no music or to "
+    "go ahead without it."
+)
+
+
+def with_next_step(res: dict, request: str) -> dict:
+    """E2: asked to make something, Claude built it at once with placeholder footage and made-up timing. The tool
+    result is read right before building, so the reminder goes here as well as in SKILL.md."""
+    if request and _MAKE.search(request):
+        res["next_step"] = MAKE_NOTE
     return res
 
 
@@ -149,8 +172,9 @@ def _gemini_only(out, run, mode, start, blocked, t0) -> dict:
     (out / "mode.txt").write_text(mode)
     (out / "run.json").write_text(json.dumps(run, indent=1))
     _manifest(out, run)
-    return {"status": "ok", "partial": "gemini_only", "folder": str(out), "mode": mode, "bpm": None,
-            "labels": sheet["labels"], "seconds": run["steps"], "warnings": run["warnings"], "note": GEMINI_ONLY_NOTE}
+    return with_next_step({"status": "ok", "partial": "gemini_only", "folder": str(out), "mode": mode, "bpm": None,
+                            "labels": sheet["labels"], "seconds": run["steps"], "warnings": run["warnings"],
+                            "note": GEMINI_ONLY_NOTE}, run["request"])
 
 
 def _choose_window(info, out) -> dict:

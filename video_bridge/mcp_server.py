@@ -101,7 +101,7 @@ def _run_job(job, source, request, start, end, local, moments):
 
 def _analyze_now(source, request, start, end, local, moments):
     from video_bridge import queue
-    from video_bridge.pipeline import analyze as run
+    from video_bridge.pipeline import analyze as run, with_next_step
     if (busy := _queue_running.get(_queue_key(source, start, end, local))) and not moments:
         busy.wait()
         for _ in range(20):  # the queue writes its result line just after the run ends
@@ -111,8 +111,8 @@ def _analyze_now(source, request, start, end, local, moments):
     done = queue.find_result(source, start, end, local)
     if done and not moments:
         # Already analyzed from the queue while the user was away.
-        res = {"status": "ok", "folder": done["folder"], "from_queue": True,
-               "note": f"Analyzed from the queue at {done['finished']} (UTC)."}
+        res = with_next_step({"status": "ok", "folder": done["folder"], "from_queue": True,
+                              "note": f"Analyzed from the queue at {done['finished']} (UTC)."}, request)
     else:
         res = run(source, request, start, end, local=local, moments=moments)
     if res["status"] == "ok":

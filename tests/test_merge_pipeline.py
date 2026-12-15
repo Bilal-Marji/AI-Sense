@@ -5,7 +5,22 @@ import pytest
 
 from conftest import live
 from video_bridge.merge import merge
-from video_bridge.pipeline import analyze
+from video_bridge.pipeline import MAKE_NOTE, analyze, with_next_step
+
+
+@pytest.mark.parametrize("request_text, asks_first", [
+    ("at 23:38, the next 5 minutes, make that for me.", True),
+    ("recreate this transition in Blender", True),
+    ("time my edit to this", True),
+    ("can you build this in After Effects?", True),
+    ("how did they sync the transitions to the beat here?", False),
+    ("what song is this", False),
+    ("", False),
+])
+def test_make_requests_get_a_next_step_to_ask_first(request_text, asks_first):
+    """E2 on the PC: asked to 'make that for me', Claude built a script at once with placeholders."""
+    res = with_next_step({"status": "ok"}, request_text)
+    assert (res.get("next_step") == MAKE_NOTE) == asks_first
 
 
 def _cue(t, kind, what="x"):

@@ -21,6 +21,8 @@ Call `analyze` straight away, before you answer anything about the video. Don't 
 
 It takes one to a few minutes, so tell the user you're watching it, then wait.
 
+If they asked you to make or recreate something from the video, the reply after you've read the results is a question, not a build: see "Making something from it" below.
+
 ### What analyze can return
 
 - `"status": "ok"`: read the folder (next section).
@@ -30,6 +32,7 @@ It takes one to a few minutes, so tell the user you're watching it, then wait.
 - `"no_sound": true` (with status ok): the copy that could be downloaded has no audio (Instagram often does this). Cuts and motion are measured, but there are no beats, transcript or sound descriptions. Say so, don't describe or time anything to the music, and ask for the file with sound or for the song itself (`measure_track`) if the question is about the audio.
 - `"status": "need_file"`: the site blocked the download. Ask the user to download the video and give you the file path, then analyze that.
 - `warnings`: pass on anything that matters, such as a Gemini pass that failed and leaves part of the picture missing.
+- `next_step`: what to do before anything else. It appears when the request asks you to make something.
 
 ## Reading the results
 
@@ -64,7 +67,10 @@ Don't guess. Guessing about a video you can actually inspect is the main way thi
 
 When the user wants to recreate the video (a Blender or Resolve script, After Effects steps, an edit plan):
 
-- Before you build anything, ask which music and which footage to use if they haven't said. Make it your first reply after reading the results: a short summary of what that part of the video makes, then the question. Don't write a script with made-up timing first. The timing is the part that has to come from their track, and redoing a whole script afterwards wastes their time. If they say there's no music, or to go ahead without it, build it on the video's own timing and say so.
+- **Ask first, build second.** Unless they've already said, ask which music and which footage or images to use before you write any script or file. Make it your first reply after reading the results: a short summary of what that part of the video makes, then the question. Don't write a script with made-up timing first. The timing is the part that has to come from their track, and redoing a whole script afterwards wastes their time.
+  - This holds even when the video is a tutorial with only a voiceover, when Gemini's audio pass failed, and when you could fill the gaps with placeholders. Placeholders for their photo, logo or footage are building without asking.
+  - If `analyze` returned a `next_step`, follow it.
+  - If they say there's no music, or to go ahead without it, build it on the video's own timing and say so.
 - Run `measure_track(path)` on the user's music to get its BPM, beats and hits. Time the build to **their** track, matching the structure of the analyzed video (cut on the same kinds of hits, the same number of beats per shot, and so on).
 - Point out what you took from the measurements and what from Gemini's descriptions, so the user knows which parts are exact.
 

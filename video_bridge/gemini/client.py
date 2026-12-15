@@ -23,7 +23,8 @@ from video_bridge.gemini.schema import Answer, Breakdown, Closeups
 
 log = logging.getLogger(__name__)
 
-# Tried in order. Move to the next model on 429 RESOURCE_EXHAUSTED or 503 UNAVAILABLE.
+# Tried in order. Move to the next model on 429 RESOURCE_EXHAUSTED, 503 UNAVAILABLE, or another server error
+# (504 DEADLINE_EXCEEDED, 500, 502).
 MODELS = ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
 
 # Free-tier limits from AI Studio, read 2026-12-14. Google changes these; recheck there.
@@ -42,6 +43,10 @@ RETRY_WAIT_S = 62
 # 503 "high demand" often clears within seconds, so retry the same model a little first.
 RETRIES_ON_503 = 2
 WAIT_ON_503_S = 10
+# Other server errors go straight to the next model. A 504 DEADLINE_EXCEEDED means the model ran out of time on
+# this request (seen on the audio pass of a 5 min window, YouTube link and upload alike), so retrying the same
+# model would most likely time out again.
+NEXT_MODEL_ON = {500, 502, 504}
 ACTIVE_TIMEOUT_S = 600
 # A per-minute 429 says how long to wait ("retry in 26s"). Waiting that long for the better
 # model beats falling back to a weaker one, up to this limit.
@@ -138,8 +143,9 @@ class Gemini:
                     try:
                         r = self.client.models.generate_content(model=model, contents=contents, config=config)
                     except errors.APIError as e:
-                        failures.append(f"{model}: {e.code} {e.status}")
-                        self.calls.append({"model": model, "ok": False, "error": e.code})
+                        took = round(time.time() - t0, 1)
+                        failures.append(f"{model}: {e.code} {e.status} after {took:.0f} s")
+                        self.calls.append({"model": model, "ok": False, "error": e.code, "seconds": took})
                         if e.code == 503 and attempt < RETRIES_ON_503:
                             attempt += 1
                             time.sleep(WAIT_ON_503_S)
@@ -155,14 +161,15 @@ class Gemini:
                                 time.sleep(delay + 1)
                                 continue
                             break
-                        if e.code == 503:
+                        if e.code == 503 or e.code in NEXT_MODEL_ON:
                             break
                         raise
                     except Exception as e:  # noqa: BLE001 - timeouts come from the HTTP layer
                         if "timeout" not in type(e).__name__.lower() and "timed out" not in str(e).lower():
                             raise
                         failures.append(f"{model}: timed out after {REQUEST_TIMEOUT_S} s")
-                        self.calls.append({"model": model, "ok": False, "error": "timeout"})
+                        self.calls.append({"model": model, "ok": False, "error": "timeout",
+                                           "seconds": round(time.time() - t0, 1)})
                         break
                     data = _parse(r, schema)
                     u = r.usage_metadata
