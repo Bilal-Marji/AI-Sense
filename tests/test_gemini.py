@@ -1,4 +1,6 @@
 import json
+import threading
+import time
 
 import pytest
 
@@ -23,6 +25,37 @@ def quota_429(per, delay="26s"):
 def fresh_quota_state():
     gc._recent.clear()
     gc._spent_today.clear()
+    gc._struggling.clear()
+
+
+def _ok_response():
+    class R:
+        parsed = Breakdown.model_validate({"summary": "s", "cues": [CUE]})
+        text = ""
+
+        class usage_metadata:
+            prompt_token_count, candidates_token_count = 100, 20
+    return R()
+
+
+class Scripted:
+    """Per model, what each call does in turn: a status code to fail with, ("ok", seconds) to answer after that
+    long, or (code, details). Calls past the script answer at once. Waits use Event.wait, since the tests
+    replace time.sleep."""
+
+    def __init__(self, script):
+        self.script, self.seen, self.lock = {m: list(s) for m, s in script.items()}, [], threading.Lock()
+
+    def generate_content(self, model, contents, config):
+        with self.lock:
+            self.seen.append(model)
+            steps = self.script.get(model, [])
+            step = steps.pop(0) if steps else ("ok", 0)
+        if isinstance(step, tuple) and step[0] == "ok":
+            threading.Event().wait(step[1])
+            return _ok_response()
+        code, details = step if isinstance(step, tuple) else (step, [])
+        raise gc.errors.APIError(code, {"error": {"code": code, "status": "X", "message": "x", "details": details}})
 
 
 class FakeModels:
@@ -59,10 +92,58 @@ def test_429_moves_to_next_model(monkeypatch):
     assert g.client.models.seen == ["gemini-4-hydrogen", "gemini-3.8-flash"] and res.model == "gemini-3.8-flash"
 
 
-def test_503_retries_same_model_first(monkeypatch):
-    g = _gemini([503, 503], monkeypatch)
+def test_503_starts_the_next_model_at_once_and_retries_later(monkeypatch):
+    """A 503 used to cost 10 s of waiting, twice, before the next model was even tried."""
+    monkeypatch.setattr(gc, "WAIT_ON_503_S", 0.2)
+    g = _gemini([], monkeypatch)
+    g.client.models = Scripted({"gemini-4-hydrogen": [503, ("ok", 0)], "gemini-3.8-flash": [("ok", 3)]})
+    t = time.monotonic()
     res = g.generate(VIDEO, "p")
-    assert res.model == "gemini-4-hydrogen" and len(g.client.models.seen) == 3
+    assert res.model == "gemini-4-hydrogen" and time.monotonic() - t < 1.5
+    assert g.client.models.seen[:3] == ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-hydrogen"]
+
+
+def test_a_slow_model_gets_company_after_its_patience(monkeypatch):
+    """The Reel's audio pass waited 120 s on each of two models; flash-lite then answered in 1.8 s."""
+    monkeypatch.setattr(gc, "patience_s", lambda tokens: 0.2)
+    g = _gemini([], monkeypatch)
+    g.client.models = Scripted({"gemini-4-hydrogen": [("ok", 3)], "gemini-3.8-flash": [("ok", 3)]})
+    t = time.monotonic()
+    res = g.generate(VIDEO, "p")
+    assert res.model == "gemini-3.5-flash-lite" and time.monotonic() - t < 1.5
+    assert g.client.models.seen == ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite"]
+
+
+def test_the_better_model_wins_when_it_answers_in_time(monkeypatch):
+    g = _gemini([], monkeypatch)
+    g.client.models = Scripted({"gemini-4-hydrogen": [("ok", 0.3)]})
+    assert g.generate(VIDEO, "p").model == "gemini-4-hydrogen"
+    assert g.client.models.seen == ["gemini-4-hydrogen"]
+
+
+def test_a_model_that_just_failed_goes_last_next_time(monkeypatch):
+    """On the Reel the close-up pass tried gemini-3.8-flash again after it had just failed the other passes."""
+    g = _gemini([504], monkeypatch)
+    g.generate(VIDEO, "p")
+    g.client.models.seen.clear()
+    g.generate(VIDEO, "p")
+    assert g.client.models.seen == ["gemini-3.8-flash"]
+    assert gc._by_health(gc.MODELS) == ["gemini-3.8-flash", "gemini-3.5-flash-lite", "gemini-4-hydrogen"]
+    gc._struggling["gemini-4-hydrogen"] = time.time() - 1  # STRUGGLING_S later
+    assert gc._by_health(gc.MODELS) == gc.MODELS
+
+
+def test_patience_grows_with_the_media():
+    audio = gc.types.Part(file_data=gc.types.FileData(file_uri="u", mime_type="audio/mp4"))
+    video_1fps = gc.types.Part(file_data=gc.types.FileData(file_uri="u", mime_type="video/mp4"),
+                               video_metadata=gc.types.VideoMetadata(fps=1))
+    f = gc.types.File(uri="u", mime_type="video/mp4")
+    assert 20 < gc.patience_s(gc.estimate_tokens([audio], 31)) < 30           # the Reel's audio: 911 tokens
+    assert 90 < gc.patience_s(gc.estimate_tokens([video_1fps], 300)) < 130    # 3.8-flash took 70 s on this
+    closeups = [gc.file_part(f, a, a + 1.7, fps=24) for a in (3.0, 10.0, 19.0, 23.0)]
+    assert 12_000 < gc.estimate_tokens(closeups) < 13_500                     # 12,560 measured on the Reel
+    assert gc.estimate_tokens([gc.youtube_part("https://youtu.be/x")]) is None
+    assert gc.patience_s(None) == gc.PATIENCE_UNKNOWN_S
 
 
 def test_all_busy_waits_then_gives_up(monkeypatch):
@@ -122,13 +203,16 @@ def test_other_errors_are_raised(monkeypatch):
         g.generate(VIDEO, "p")
 
 
-def test_per_minute_429_waits_for_the_same_model(monkeypatch):
-    waits = []
-    g = _gemini([quota_429("minute", "26s")], monkeypatch)
-    monkeypatch.setattr(gc.time, "sleep", waits.append)
+def test_per_minute_429_starts_the_next_model_and_tries_again_later(monkeypatch):
+    monkeypatch.setattr(gc, "RETRIES_ON_503", 0)
+    g = _gemini([], monkeypatch)
+    g.client.models = Scripted({"gemini-4-hydrogen": [quota_429("minute", "0.2s"), ("ok", 0)],
+                                "gemini-3.8-flash": [503], "gemini-3.5-flash-lite": [503]})
     res = g.generate(VIDEO, "p")
-    assert res.model == "gemini-4-hydrogen" and g.client.models.seen == ["gemini-4-hydrogen"] * 2
-    assert waits == [27.0] and "waited 26 s" in res.failures[0]
+    assert res.model == "gemini-4-hydrogen"
+    assert g.client.models.seen == ["gemini-4-hydrogen", "gemini-3.8-flash", "gemini-3.5-flash-lite",
+                                    "gemini-4-hydrogen"]
+    assert "trying again in 0 s" in res.failures[0]
 
 
 def test_long_per_minute_wait_falls_back(monkeypatch):
