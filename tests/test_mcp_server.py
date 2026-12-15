@@ -105,4 +105,4 @@ def test_wait_follows_the_client_timeout(monkeypatch):
     monkeypatch.setenv("MCP_TOOL_TIMEOUT", "60000")
     assert mcp_server._wait_s() == 45
     monkeypatch.setenv("MCP_TOOL_TIMEOUT", "600000")
-    assert mcp_server._wait_s() == 300
+    assert mcp_server._wait_s() == 100

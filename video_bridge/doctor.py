@@ -34,15 +34,17 @@ def run(test_call: bool = True, install: bool = True) -> dict:
         "yt_dlp": _module("yt_dlp"),
         "deno": _tool("deno"),
     }
+    from video_bridge import cloud
     from video_bridge.gemini.client import ENV_FILE, api_key
-    env_made = _env_file(ENV_FILE)
     key = api_key()
+    # Only make a .env for someone who has to paste a key into it: not when the key is already set, and not in
+    # a cloud session (the key comes from the environment settings there).
+    env_made = not key and not cloud.in_cloud() and _env_file(ENV_FILE)
     checks["gemini_key"] = {"ok": bool(key), "env_file": str(ENV_FILE)}
     if env_made:
         checks["gemini_key"]["note"] = "Created .env from .env.example; the key goes after GEMINI_API_KEY="
     if key and test_call:
         checks["gemini_test_call"] = _test_call()
-    from video_bridge import cloud
     steps = dict(STEPS)
     if cloud.in_cloud():
         steps["gemini_key"] = ("This is a Claude Code cloud session: add GEMINI_API_KEY as an environment variable in "

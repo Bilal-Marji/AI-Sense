@@ -34,18 +34,20 @@ _queue_thread = None
 _jobs = {}
 _jobs_lock = threading.Lock()
 KEEP_DONE_JOBS_S = 3600
+MAX_WAIT_S = 100.0
 
 
 def _wait_s():
     """How long one analyze() call may wait: under the client's tool timeout (MCP_TOOL_TIMEOUT, in ms, which
-    Claude Code passes on to this server), with margin. Unknown timeout: 45 s, safe under the common 60 s."""
+    Claude Code passes on to this server), with margin. Unknown timeout: 45 s, safe under the common 60 s.
+    Never more than 100 s: Claude Code moves a tool call still running after 120 s to the background."""
     if override := os.environ.get("VIDEO_BRIDGE_WAIT_S"):
         return float(override)
     try:
         limit = float(os.environ["MCP_TOOL_TIMEOUT"]) / 1000
     except (KeyError, ValueError):
         return 45.0
-    return max(10.0, min(limit - 15, 300.0))
+    return max(10.0, min(limit - 15, MAX_WAIT_S))
 
 
 @server.tool()

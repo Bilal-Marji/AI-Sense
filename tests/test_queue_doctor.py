@@ -56,12 +56,29 @@ def test_s10_doctor_without_key(tmp_path, monkeypatch):
     (tmp_path / ".env.example").write_text("GEMINI_API_KEY=paste-your-key-here\n")
     monkeypatch.setattr(gc, "ENV_FILE", env)
     monkeypatch.setattr(gc, "api_key", lambda: None)
+    monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
     r = doctor.run(test_call=True, install=False)
     assert r["ready"] and r["mode"].startswith("local-only")
     assert env.exists(), ".env is created so the user only pastes the key"
     steps = " ".join(r["todo"])
     assert "aistudio.google.com/apikey" in steps and ".env" in steps and "not into the chat" in steps
     assert "gemini_test_call" not in r["checks"]
+
+
+@pytest.mark.parametrize("cloud_session, key", [(True, None), (True, "k"), (False, "k")])
+def test_doctor_leaves_env_alone_when_no_paste_is_needed(tmp_path, monkeypatch, cloud_session, key):
+    """No .env when the key is already set, or in a cloud session (the key comes from the environment there)."""
+    env = tmp_path / ".env"
+    (tmp_path / ".env.example").write_text("GEMINI_API_KEY=paste-your-key-here\n")
+    monkeypatch.setattr(gc, "ENV_FILE", env)
+    monkeypatch.setattr(gc, "api_key", lambda: key)
+    if cloud_session:
+        monkeypatch.setenv("CLAUDE_CODE_REMOTE", "true")
+    else:
+        monkeypatch.delenv("CLAUDE_CODE_REMOTE", raising=False)
+    r = doctor.run(test_call=False, install=False)
+    assert not env.exists()
+    assert "note" not in r["checks"]["gemini_key"]
 
 
 @live
