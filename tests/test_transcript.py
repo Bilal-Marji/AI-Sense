@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+from video_bridge.local import transcript
 from video_bridge.local.transcript import steps
 from video_bridge.pipeline import analyze
 
@@ -27,6 +28,31 @@ def test_steps_are_timed_to_the_instruction_word():
     segs = [{"t": 10.0, "text": "Now set the power to 500 watts.", "words": [{"t": 10.0, "w": "Now"}, {"t": 10.4, "w": "set"}]},
             {"t": 20.0, "text": "Welcome to this tutorial.", "words": []}]
     assert steps(segs) == [{"t": 10.4, "text": "Now set the power to 500 watts."}]
+
+
+def test_cuda_dll_dirs_finds_the_pip_package_bin_folders(tmp_path):
+    for pkg in ("cublas", "cudnn"):
+        (tmp_path / "nvidia" / pkg / "bin").mkdir(parents=True)
+    (tmp_path / "nvidia" / "cuda_runtime").mkdir()  # no bin folder: ignored
+    found = transcript.cuda_dll_dirs([str(tmp_path / "nvidia")])
+    assert found == [tmp_path / "nvidia" / "cublas" / "bin", tmp_path / "nvidia" / "cudnn" / "bin"]
+    assert transcript.cuda_dll_dirs([]) == []
+
+
+def test_add_cuda_dlls_puts_them_on_path_once(tmp_path, monkeypatch):
+    bins = [tmp_path / "nvidia" / p / "bin" for p in ("cublas", "cudnn")]
+    for b in bins:
+        b.mkdir(parents=True)
+    monkeypatch.setattr(transcript, "cuda_dll_dirs", lambda: bins)
+    monkeypatch.setattr(transcript.sys, "platform", "win32")
+    monkeypatch.setenv("PATH", "C:\\existing")
+    assert transcript.add_cuda_dlls() == bins
+    path = transcript.os.environ["PATH"].split(transcript.os.pathsep)
+    assert path == [str(b) for b in bins] + ["C:\\existing"]
+    assert transcript.add_cuda_dlls() == []  # already there: PATH is not grown again
+    monkeypatch.setattr(transcript.sys, "platform", "linux")
+    monkeypatch.setenv("PATH", "/usr/bin")
+    assert transcript.add_cuda_dlls() == [] and transcript.os.environ["PATH"] == "/usr/bin"
 
 
 @pytest.fixture(scope="module")

@@ -1,8 +1,10 @@
 """faster-whisper timestamped speech."""
 
+import importlib.util
 import json
 import os
 import re
+import sys
 from pathlib import Path
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
@@ -24,9 +26,32 @@ STEP_VERBS = (
 )
 _STEP = re.compile(r"\b(" + "|".join(re.escape(v) for v in STEP_VERBS) + r")\b", re.IGNORECASE)
 
+def cuda_dll_dirs(roots: list[str] | None = None) -> list[Path]:
+    """The bin folders of the nvidia-cublas-cu12 / nvidia-cudnn-cu12 pip packages, if installed."""
+    if roots is None:
+        spec = importlib.util.find_spec("nvidia")
+        roots = list(spec.submodule_search_locations or []) if spec else []
+    return sorted(p for r in roots for p in Path(r).glob("*/bin") if p.is_dir())
+
+
+def add_cuda_dlls() -> list[Path]:
+    """On Windows, put the pip packages' cuBLAS and cuDNN folders on PATH, before faster_whisper loads.
+
+    ctranslate2 loads cublas64_12.dll by name at first use, which searches PATH: without this a GPU run fails
+    with "Library cublas64_12.dll is not found". os.add_dll_directory alone does not fix it (checked on an
+    RTX 4070, ctranslate2 4.9.3)."""
+    if sys.platform != "win32":
+        return []
+    path = os.environ.get("PATH", "").split(os.pathsep)
+    dirs = [d for d in cuda_dll_dirs() if str(d) not in path]
+    if dirs:
+        os.environ["PATH"] = os.pathsep.join([str(d) for d in dirs] + path)
+    return dirs
+
 
 def transcribe(media: Path, offset: float = 0.0, model: str | None = None) -> dict:
     """Speech with segment and word times (original-video seconds), plus the spoken steps."""
+    add_cuda_dlls()
     from faster_whisper import WhisperModel
     import ctranslate2
     from video_bridge.local.beats import load_audio
