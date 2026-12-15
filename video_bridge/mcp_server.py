@@ -40,6 +40,14 @@ def explained(fn):
 
 # Analysis folders are temporary; ones older than this are deleted when the server starts.
 KEEP_FOLDERS_S = 2 * 24 * 3600
+# The video and frames are most of an analysis folder's size (10-200 MB); the JSON results are a few hundred KB.
+# They go once a finished analysis hasn't been used for this long (VIDEO_BRIDGE_KEEP_MEDIA_MIN, minutes).
+KEEP_MEDIA_S = float(os.environ.get("VIDEO_BRIDGE_KEEP_MEDIA_MIN") or 60) * 60
+CLEAN_EVERY_S = 600
+USED_MARK = ".last_used"
+MEDIA_GONE = ("The video and frames of this analysis were deleted after an hour without use, to save space. The "
+              "results (cue sheet, transcript, beats) are still there. To look closer, call analyze() again on the "
+              "same link.")
 MAX_INLINE_SHEETS = 6
 # The last analyzed folder, kept on disk so frames()/ask_gemini() still work after the server restarts.
 STATE_DIR = Path(os.environ.get("VIDEO_BRIDGE_HOME") or Path.home() / ".video-bridge")
@@ -92,7 +100,7 @@ def analyze(source: str, request: str = "", start: str | None = None, end: str |
         for k in [k for k, j in _jobs.items() if j["done"].is_set() and now - j["finished"] > KEEP_DONE_JOBS_S]:
             del _jobs[k]
         job = _jobs.get(key)
-        if job is None or job.get("error"):
+        if job is None or job.get("error") or _media_removed(job.get("result")):
             job = {"done": threading.Event(), "started": now, "finished": 0, "result": None, "error": None}
             _jobs[key] = job
             threading.Thread(target=_run_job, args=(job, source, request, start, end, local, moments or []),
@@ -126,6 +134,8 @@ def _analyze_now(source, request, start, end, local, moments):
                 break
             time.sleep(0.5)
     done = queue.find_result(source, start, end, local)
+    if done and (Path(done["folder"]) / "media_removed.txt").exists():
+        done = None  # its video and frames were cleaned up: analyze again so they can be looked at
     if done and not moments:
         # Already analyzed from the queue while the user was away.
         res = with_next_step({"status": "ok", "folder": done["folder"], "from_queue": True,
@@ -135,6 +145,7 @@ def _analyze_now(source, request, start, end, local, moments):
     if res["status"] == "ok":
         STATE_DIR.mkdir(exist_ok=True)
         LAST_FOLDER.write_text(res["folder"], encoding="utf-8")
+        mark_used(res["folder"])
         res["read_first"] = [str(Path(res["folder"]) / "MANIFEST.md"), str(Path(res["folder"]) / "cue_sheet.json")]
         sheet = json.loads((Path(res["folder"]) / "cue_sheet.json").read_text(encoding="utf-8"))
         res["gemini_summary"] = sheet["summary"]
@@ -150,7 +161,7 @@ def frames(start: str, end: str, fps: float | None = None, folder: str | None = 
     cloud.wait_ready()
     from video_bridge import closeup
     from video_bridge.probe import parse_time
-    res = closeup.frames(_folder(folder), parse_time(start), parse_time(end), fps)
+    res = closeup.frames(_folder(folder, need_video=True), parse_time(start), parse_time(end), fps)
     out = [json.dumps(res, indent=1)]
     out += [Image(path=p) for p in res["sheets"][:MAX_INLINE_SHEETS]]
     if len(res["sheets"]) > MAX_INLINE_SHEETS:
@@ -181,7 +192,7 @@ def ask_gemini(start: str, end: str, question: str, fps: float = 24, folder: str
     cloud.wait_ready()
     from video_bridge import closeup
     from video_bridge.probe import parse_time
-    res = closeup.ask_gemini(_folder(folder), parse_time(start), parse_time(end), question, fps)
+    res = closeup.ask_gemini(_folder(folder, need_video=True), parse_time(start), parse_time(end), question, fps)
     return json.dumps(res, indent=1, ensure_ascii=False)
 
 
@@ -215,11 +226,41 @@ def doctor(test_call: bool = True) -> str:
     return json.dumps(run(test_call), indent=1)
 
 
-def _folder(folder):
+def _folder(folder, need_video=False):
     f = folder or (LAST_FOLDER.read_text(encoding="utf-8").strip() if LAST_FOLDER.exists() else None)
     if not f or not (Path(f) / "run.json").exists():
         raise ValueError("No analyzed video found (or its folder was cleaned up). Call analyze() first, or pass folder=.")
+    if need_video and (Path(f) / "media_removed.txt").exists():
+        raise ValueError(MEDIA_GONE)
+    mark_used(f)
     return f
+
+
+def _media_removed(result) -> bool:
+    """A finished job whose folder lost its video and frames: a new analyze() runs again instead of reusing it."""
+    try:
+        folder = json.loads(result)["folder"]
+    except (TypeError, ValueError, KeyError):
+        return False
+    return (Path(folder) / "media_removed.txt").exists()
+
+
+def mark_used(folder):
+    """Each use of an analysis pushes back the deletion of its video and frames."""
+    try:
+        (Path(folder) / USED_MARK).touch()
+    except OSError:
+        pass
+
+
+def _last_used(d: Path) -> float:
+    times = [d.stat().st_mtime]
+    for name in (USED_MARK, "run.json"):
+        try:
+            times.append((d / name).stat().st_mtime)
+        except OSError:
+            pass
+    return max(times)
 
 
 def _tools_on_path():
@@ -242,14 +283,32 @@ def _tools_on_path():
     os.environ["PATH"] = os.pathsep.join(current + [p for p in extra + [str(links)] if p not in current])
 
 
-def _clean_old_folders():
-    cutoff = time.time() - KEEP_FOLDERS_S
+def _clean_old_folders(now=None):
+    """Folders unused for two days go entirely. A finished analysis unused for an hour loses its video and frames
+    (the big part) and keeps its results. An analysis still running (no run.json yet) is left alone."""
+    now = time.time() if now is None else now
     for d in Path(tempfile.gettempdir()).glob("video_bridge_*"):
         try:
-            if d.is_dir() and d.stat().st_mtime < cutoff:
+            if not d.is_dir():
+                continue
+            idle = now - _last_used(d)
+            if idle > KEEP_FOLDERS_S:
                 shutil.rmtree(d, ignore_errors=True)
+            elif idle > KEEP_MEDIA_S and (d / "run.json").exists() and not (d / "media_removed.txt").exists():
+                for sub in ("media", "frames"):
+                    shutil.rmtree(d / sub, ignore_errors=True)
+                (d / "media_removed.txt").write_text(MEDIA_GONE + "\n", encoding="utf-8")
         except OSError:
             pass
+
+
+def start_cleaner():
+    """Clean now, then every few minutes for as long as the server runs."""
+    def loop():
+        while True:
+            _clean_old_folders()
+            time.sleep(CLEAN_EVERY_S)
+    threading.Thread(target=loop, daemon=True, name="video-bridge-cleaner").start()
 
 
 def _queue_key(source, start, end, local):
@@ -294,7 +353,7 @@ def main():
     if os.environ.get("VIDEO_BRIDGE_BOOTSTRAP") == "1":
         cloud.start_setup()
     _tools_on_path()
-    _clean_old_folders()
+    start_cleaner()
     _start_queue()
     server.run("stdio")
 

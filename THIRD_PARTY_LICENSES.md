@@ -19,10 +19,10 @@ Python packages Video Bridge installs, made with pip-licenses from a clean envir
 | decorator | 5.3.2 | BSD-2-Clause | https://github.com/micheles/decorator |
 | distro | 1.9.0 | Apache License, Version 2.0; Apache Software License | https://github.com/python-distro/distro |
 | faster-whisper | 1.2.1 | MIT; MIT License | https://github.com/SYSTRAN/faster-whisper |
-| filelock | 4.6.0 | MIT | https://github.com/tox-dev/filelock |
+| filelock | 4.6.1 | MIT | https://github.com/tox-dev/filelock |
 | flatbuffers | 26.12.11 | Apache 2.0 | https://google.github.io/flatbuffers/ |
 | fsspec | 2026.9.0 | BSD-3-Clause | https://github.com/fsspec/filesystem_spec |
-| google-auth | 2.63.6 | Apache 2.0; Apache Software License | https://github.com/googleapis/google-cloud-python/tree/main/packages/google-auth |
+| google-auth | 2.63.7 | Apache 2.0; Apache Software License | https://github.com/googleapis/google-cloud-python/tree/main/packages/google-auth |
 | google-genai | 3.9.0 | Apache-2.0 | https://github.com/googleapis/python-genai |
 | h11 | 0.16.0 | MIT; MIT License | https://github.com/python-hyper/h11 |
 | hf-xet | 1.8.2 | Apache-2.0 | https://github.com/huggingface/xet-core |
@@ -46,7 +46,7 @@ Python packages Video Bridge installs, made with pip-licenses from a clean envir
 | opencv-python | 5.1.0.95 | Apache 2.0; Apache Software License | https://github.com/opencv/opencv-python |
 | opentelemetry-api | 1.46.1 | Apache-2.0 | https://github.com/open-telemetry/opentelemetry-python/tree/main/opentelemetry-api |
 | packaging | 26.4 | Apache-2.0 OR BSD-2-Clause | https://github.com/pypa/packaging |
-| platformdirs | 4.15.0 | MIT | https://github.com/tox-dev/platformdirs |
+| platformdirs | 4.15.1 | MIT | https://github.com/tox-dev/platformdirs |
 | pooch | 1.9.0 | BSD-3-Clause | https://www.fatiando.org/pooch/latest/changes.html |
 | protobuf | 7.37.0 | BSD-3-Clause | https://developers.google.com/protocol-buffers/ |
 | pyasn1 | 0.6.5 | BSD-2-Clause | https://github.com/pyasn1/pyasn1 |
@@ -58,17 +58,18 @@ Python packages Video Bridge installs, made with pip-licenses from a clean envir
 | python-dotenv | 1.2.4 | BSD-3-Clause | https://github.com/theskumar/python-dotenv |
 | python-multipart | 0.0.34 | Apache-2.0 | https://github.com/Kludex/python-multipart |
 | pywin32 | 312 | PSF; Python Software Foundation License | https://github.com/mhammond/pywin32 |
-| PyYAML | 6.0.4 | MIT; MIT License | https://pyyaml.org/ |
+| PyYAML | 6.0.5 | MIT; MIT License | https://pyyaml.org/ |
 | referencing | 0.37.0 | MIT | https://github.com/python-jsonschema/referencing |
 | requests | 2.34.2 | Apache Software License; Apache-2.0 | https://github.com/psf/requests |
 | rpds-py | 2026.9.1 | MIT | https://github.com/crate-py/rpds |
 | scenedetect | 0.7.4 | BSD-3-Clause | https://www.scenedetect.com |
 | scikit-learn | 1.10.0 | BSD-3-Clause | https://scikit-learn.org |
 | scipy | 1.18.1 | BSD License; "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT; LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR; A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT; SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT; LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; License: BSD-3-Clause; AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE; IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE; ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT OWNER OR CONTRIBUTORS BE; DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR; License: BSD-3-Clause-Open-MPI; License: GPL-3.0-or-later WITH GCC-exception-3.1; Under Section 7 of GPL version 3, you are granted additional; 3 ("GPLv3"). It applies to a given file (the "Runtime Library") that; the file is governed by GPLv3 along with this Exception.; non-GPL (including proprietary) programs to use, in this way, the; the GNU General Public License (GPL) with the option of using any; "GPL-compatible Software" is software whose conditions of propagation,; with other GPL-compatible software, or if it is done without using any; work based on GCC. For example, using non-GPL-compatible Software to; propagation would otherwise violate the terms of GPLv3, provided that; Developers that use the GNU GPL protect your rights with two steps:; For the developers' and authors' protection, the GPL clearly explains; authors' sake, the GPL requires that modified versions be marked as; have designed this version of the GPL to prohibit the practice for those; of the GPL, as needed to protect the freedom of users.; make it effectively proprietary.  To prevent this, the GPL assures that; THERE IS NO WARRANTY FOR THE PROGRAM, TO THE EXTENT PERMITTED BY; OF ANY KIND, EITHER EXPRESSED OR IMPLIED, INCLUDING, BUT NOT LIMITED TO,; THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR; THE PROGRAM AS PERMITTED ABOVE, BE LIABLE TO YOU FOR DAMAGES, INCLUDING ANY; USE OR INABILITY TO USE THE PROGRAM (INCLUDING BUT NOT LIMITED TO LOSS OF; For more information on this, and how to apply and follow the GNU GPL, see | https://scipy.org/ |
+| segno | 1.6.6 | BSD License | https://github.com/heuer/segno/ |
 | sniffio | 1.3.1 | Apache Software License; MIT License; MIT OR Apache-2.0 | https://github.com/python-trio/sniffio |
 | soundfile | 0.14.0 | BSD 3-Clause License; BSD License | https://github.com/bastibe/python-soundfile |
 | soxr | 1.2.0 | LGPL-2.1-or-later | https://github.com/dofuuz/python-soxr |
-| sse-starlette | 3.8.0 | BSD-3-Clause | https://github.com/sysid/sse-starlette |
+| sse-starlette | 4.0.0 | BSD-3-Clause | https://github.com/sysid/sse-starlette |
 | starlette | 1.10.0 | BSD-3-Clause | https://github.com/Kludex/starlette |
 | tenacity | 9.1.4 | Apache 2.0; Apache Software License | https://github.com/jd/tenacity |
 | threadpoolctl | 3.8.0 | BSD-3-Clause | https://github.com/joblib/threadpoolctl |
@@ -77,7 +78,7 @@ Python packages Video Bridge installs, made with pip-licenses from a clean envir
 | truststore | 0.10.5 | MIT | https://github.com/sethmlarson/truststore |
 | typing-inspection | 0.4.5 | MIT | https://github.com/pydantic/typing-inspection |
 | typing_extensions | 4.16.0 | PSF-2.0 | https://github.com/python/typing_extensions |
-| urllib3 | 2.8.0 | MIT | https://github.com/urllib3/urllib3/blob/main/CHANGES.rst |
+| urllib3 | 2.8.1 | MIT | https://github.com/urllib3/urllib3/blob/main/CHANGES.rst |
 | uvicorn | 0.57.0 | BSD-3-Clause | https://uvicorn.dev/ |
 | websockets | 17.4 | BSD-3-Clause | https://github.com/python-websockets/websockets |
 | yt-dlp | 2026.12.12 | Unlicense | https://github.com/yt-dlp/yt-dlp |

@@ -2,21 +2,28 @@
 
 claude.ai connectors log in with OAuth (with dynamic client registration). The MCP SDK runs the protocol: metadata,
 /register, /authorize, /token, PKCE and redirect checks. This provider stores the clients and tokens, and its
-authorize step sends the browser to a small page here that asks for VIDEO_BRIDGE_PASSPHRASE from .env.
+authorize step sends the browser to a small page here that asks for VIDEO_BRIDGE_PASSPHRASE from .env, and, when
+VIDEO_BRIDGE_TOTP_SECRET is set, a 6-digit code from an authenticator app.
+
+New logins are closed unless the user opens them on the PC for a few minutes (`video-bridge-remote open-login`):
+while closed, nobody can register a client or reach the passphrase page. Logged-in clients keep working (their
+tokens refresh as normal). The window closes after one successful login.
 """
 
+import base64
 import hashlib
 import hmac
 import html
 import json
 import secrets
+import struct
 import threading
 import time
 from pathlib import Path
 
-from mcp.server.auth.provider import (AccessToken, AuthorizationCode, AuthorizationParams,
-                                      OAuthAuthorizationServerProvider, RefreshToken, TokenError,
-                                      construct_redirect_uri)
+from mcp.server.auth.provider import (AccessToken, AuthorizationCode, AuthorizationParams, AuthorizeError,
+                                      OAuthAuthorizationServerProvider, RefreshToken, RegistrationError,
+                                      TokenError, construct_redirect_uri)
 from mcp.shared.auth import OAuthClientInformationFull, OAuthToken
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, RedirectResponse, Response
@@ -32,24 +39,88 @@ MAX_FAILED = 5
 LOCK_S = 900
 MIN_PASSPHRASE = 12
 MAX_CLIENTS = 50
+OPEN_LOGIN_MIN = 15
+TOTP_STEP = 30
+CLOSED = ("New logins are closed on this PC. On the PC, run: video-bridge-remote open-login "
+          "(it opens them for 15 minutes), then connect again.")
 
 
 def _hash(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
+# ---- authenticator-app codes (TOTP, RFC 6238: SHA-1, 6 digits, 30 s, what every authenticator app uses) ----
+
+def totp_key(secret_b32: str) -> bytes:
+    """The key from a base32 secret; ValueError if it isn't one, or is too short to be safe."""
+    s = secret_b32.strip().replace(" ", "").upper()
+    try:
+        key = base64.b32decode(s + "=" * (-len(s) % 8))
+    except ValueError:
+        raise ValueError("VIDEO_BRIDGE_TOTP_SECRET isn't valid. Run: video-bridge-remote setup-2fa --replace") from None
+    if len(key) < 10:
+        raise ValueError("VIDEO_BRIDGE_TOTP_SECRET is too short. Run: video-bridge-remote setup-2fa --replace")
+    return key
+
+
+def totp_code(key: bytes, counter: int, digits: int = 6) -> str:
+    mac = hmac.new(key, struct.pack(">Q", counter), hashlib.sha1).digest()
+    o = mac[-1] & 0x0F
+    return str((int.from_bytes(mac[o:o + 4], "big") & 0x7FFFFFFF) % 10 ** digits).zfill(digits)
+
+
+def open_logins(window: Path, minutes: float = OPEN_LOGIN_MIN) -> float:
+    """Open new logins for `minutes` (the server reads this file on each login step). Returns when they close."""
+    until = time.time() + minutes * 60
+    window.parent.mkdir(parents=True, exist_ok=True)
+    window.write_text(str(until), encoding="utf-8")
+    return until
+
+
+def logins_open_until(window: Path) -> float | None:
+    try:
+        until = float(window.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+    return until if until > time.time() else None
+
+
 class PassphraseProvider(OAuthAuthorizationServerProvider):
-    def __init__(self, passphrase: str, store: Path, public_url: str):
+    def __init__(self, passphrase: str, store: Path, public_url: str, totp_secret: str | None = None,
+                 login_window: Path | None = None):
         if len(passphrase) < MIN_PASSPHRASE:
             raise ValueError(f"VIDEO_BRIDGE_PASSPHRASE must be at least {MIN_PASSPHRASE} characters.")
         self.passphrase = passphrase
         self.store = Path(store)
         self.public_url = public_url.rstrip("/")
+        self.totp = totp_key(totp_secret) if totp_secret else None
+        # No window file given: logins are always open (only for tests and embedding; main() always passes one).
+        self.login_window = Path(login_window) if login_window else None
         self._lock = threading.Lock()
         self._pending: dict[str, tuple[str, AuthorizationParams, float]] = {}  # login page request -> details
         self._codes: dict[str, AuthorizationCode] = {}
         self._failed: list[float] = []
+        self._last_totp = -1  # the last code's time step: each code works once
         self._data = self._load()
+
+    def logins_open(self) -> bool:
+        return self.login_window is None or logins_open_until(self.login_window) is not None
+
+    def _close_logins(self) -> None:
+        if self.login_window is not None:
+            self.login_window.unlink(missing_ok=True)
+
+    def _totp_step(self, given: str) -> int | None:
+        """Call with self._lock held. The time step the code belongs to: this 30 s step or the one before or after
+        (clock drift), and later than the last code used. None if it doesn't match."""
+        given = "".join(c for c in given if c.isdigit())
+        if len(given) != 6:
+            return None
+        now = int(time.time() // TOTP_STEP)
+        for step in (now - 1, now, now + 1):
+            if step > self._last_totp and hmac.compare_digest(given, totp_code(self.totp, step)):
+                return step
+        return None
 
     # ---- storage: clients, and hashed tokens, survive a restart so the phone stays logged in ----
 
@@ -76,6 +147,8 @@ class PassphraseProvider(OAuthAuthorizationServerProvider):
         return OAuthClientInformationFull.model_validate(info) if info else None
 
     async def register_client(self, client_info: OAuthClientInformationFull) -> None:
+        if not self.logins_open():
+            raise RegistrationError("invalid_client_metadata", CLOSED)
         with self._lock:
             clients = self._data["clients"]
             clients[client_info.client_id] = client_info.model_dump(mode="json", exclude_none=True)
@@ -86,6 +159,8 @@ class PassphraseProvider(OAuthAuthorizationServerProvider):
     # ---- authorize: hand the browser to the passphrase page ----
 
     async def authorize(self, client: OAuthClientInformationFull, params: AuthorizationParams) -> str:
+        if not self.logins_open():
+            raise AuthorizeError("access_denied", CLOSED)
         with self._lock:
             now = time.time()
             for rid in [r for r, (_, _, t) in self._pending.items() if now - t > PENDING_S]:
@@ -100,25 +175,38 @@ class PassphraseProvider(OAuthAuthorizationServerProvider):
         return len(self._failed) >= MAX_FAILED
 
     async def login_page(self, request: Request) -> Response:
-        """GET shows the form; POST checks the passphrase and sends the browser back to Claude with a code."""
+        """GET shows the form; POST checks the passphrase (and the authenticator code) and sends the browser back to
+        Claude with a code."""
+        two_factor = self.totp is not None
+        if not self.logins_open():
+            return _page(CLOSED, status=403)
         if request.method == "GET":
             rid = request.query_params.get("request", "")
             if rid not in self._pending:
                 return _page("This login link has expired. Start again from Claude's connector settings.", status=400)
-            return _page(form=rid)
+            return _page(form=rid, two_factor=two_factor)
         form = await request.form()
         rid, given = str(form.get("request", "")), str(form.get("passphrase", ""))
         with self._lock:
             if self.locked():
-                return _page("Too many wrong passphrases. Wait 15 minutes, then try again.", status=429)
+                return _page("Too many wrong tries. Wait 15 minutes, then try again.", status=429)
             pending = self._pending.get(rid)
             if pending is None or time.time() - pending[2] > PENDING_S:
                 return _page("This login link has expired. Start again from Claude's connector settings.", status=400)
-            if not hmac.compare_digest(given.encode(), self.passphrase.encode()):
+            # Both are checked every time, and a miss doesn't say which one was wrong.
+            ok = hmac.compare_digest(given.encode(), self.passphrase.encode())
+            step = self._totp_step(str(form.get("code", ""))) if two_factor else None
+            if two_factor:
+                ok = ok and step is not None
+            if not ok:
                 self._failed.append(time.time())
-                return _page(form=rid, error="That passphrase is wrong.", status=401)
+                wrong = "The passphrase or the code is wrong." if two_factor else "That passphrase is wrong."
+                return _page(form=rid, error=wrong, status=401, two_factor=two_factor)
             del self._pending[rid]
             self._failed.clear()
+            if step is not None:
+                self._last_totp = step  # used up: the same code can't log in again
+            self._close_logins()
             client_id, params, _ = pending
             code = AuthorizationCode(
                 code=secrets.token_urlsafe(32), scopes=params.scopes or [], expires_at=time.time() + CODE_S,
@@ -183,20 +271,25 @@ class PassphraseProvider(OAuthAuthorizationServerProvider):
                           scope=" ".join(scopes) or None)
 
 
-def _page(message: str = "", form: str | None = None, error: str = "", status: int = 200) -> HTMLResponse:
+def _page(message: str = "", form: str | None = None, error: str = "", status: int = 200,
+          two_factor: bool = False) -> HTMLResponse:
     body = f"<p>{html.escape(message)}</p>" if message else ""
     if form is not None:
+        code = ('<label>Code from your authenticator app<input name="code" inputmode="numeric" '
+                'autocomplete="one-time-code" pattern="[0-9 ]{6,7}" maxlength="7" required></label>'
+                if two_factor else "")
         body += (
             f'<p>Claude is asking to use Video Bridge on your PC. Enter the passphrase you put in the .env file '
-            f'(VIDEO_BRIDGE_PASSPHRASE).</p>'
+            f'(VIDEO_BRIDGE_PASSPHRASE){" and the 6-digit code your authenticator app shows" if two_factor else ""}.</p>'
             f'{f"<p class=err>{html.escape(error)}</p>" if error else ""}'
             f'<form method="post" action="{LOGIN_PATH}">'
             f'<input type="hidden" name="request" value="{html.escape(form)}">'
-            f'<input type="password" name="passphrase" autocomplete="current-password" autofocus required>'
+            f'<label>Passphrase<input type="password" name="passphrase" autocomplete="current-password" autofocus '
+            f'required></label>{code}'
             f'<button type="submit">Allow</button></form>')
     return HTMLResponse(
         "<!doctype html><html><head><meta charset=utf-8><meta name=viewport content='width=device-width'>"
         "<title>Video Bridge login</title><style>body{font:16px system-ui;max-width:28em;margin:3em auto;"
         "padding:0 1em}input,button{font:inherit;padding:.6em;margin:.3em 0;width:100%;box-sizing:border-box}"
-        ".err{color:#b00020}</style></head><body><h1>Video Bridge</h1>" + body + "</body></html>",
+        ".err{color:#b00020}label{display:block;margin-top:.6em}</style></head><body><h1>Video Bridge</h1>" + body + "</body></html>",
         status_code=status, headers={"Cache-Control": "no-store", "X-Frame-Options": "DENY"})
