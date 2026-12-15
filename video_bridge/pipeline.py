@@ -203,7 +203,8 @@ def _collect(name, future, run) -> bool:
             run[name] = summary
         return True
     except Exception as e:  # noqa: BLE001 - one failed side mustn't sink the rest
-        run["warnings"].append(f"{name} failed: {type(e).__name__}: {str(e)[:300]}")
+        # 1000, not 300: AllModelsBusy lists every model attempt, and 300 cut off the last one mid-word.
+        run["warnings"].append(f"{name} failed: {type(e).__name__}: {str(e)[:1000]}")
         return False
 
 

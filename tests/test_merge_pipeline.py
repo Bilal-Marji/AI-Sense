@@ -32,6 +32,24 @@ def _write(d, name, data):
     (d / name).write_text(json.dumps(data))
 
 
+def test_failed_step_keeps_every_model_attempt():
+    """The Reel run's manifest showed 'gemini-3.5-flash-li' and stopped: the 300-character cap cut the last attempt."""
+    from concurrent.futures import Future
+
+    from video_bridge.gemini.client import AllModelsBusy
+    from video_bridge.pipeline import _collect
+
+    attempts = ["gemini-4-hydrogen: 429 RESOURCE_EXHAUSTED after 0 s (daily quota used up)",
+                "gemini-3.8-flash: 503 UNAVAILABLE after 1 s", "gemini-3.8-flash: 504 DEADLINE_EXCEEDED after 119 s",
+                "gemini-3.5-flash-lite: 503 UNAVAILABLE after 4 s", "gemini-3.5-flash-lite: 503 UNAVAILABLE after 61 s",
+                "gemini-3.5-flash-lite: 504 DEADLINE_EXCEEDED after 180 s"]
+    future = Future()
+    future.set_exception(AllModelsBusy("Gemini is busy or out of free quota on every model:\n  " + "\n  ".join(attempts)))
+    run = {"steps": {}, "warnings": []}
+    assert _collect("gemini_pass1", future, run) is False
+    assert run["warnings"][0].endswith(attempts[-1])
+
+
 def test_merge_labels_and_snapping(tmp_path):
     _write(tmp_path, "gemini_pass1.json", {"summary": "s", "cues": [
         _cue(26.0, "transition", "hard cut to burrow"),   # measured cut at 27.4 -> snaps (1.4 s)
