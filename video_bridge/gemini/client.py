@@ -37,8 +37,13 @@ FREE_TIER_LIMITS = {
 # Measured on gemini-4-hydrogen (tests U1 and U3).
 TOKENS_PER_SECOND = {1: 106, 24: 1850}
 
-# A request has hung for about 14 minutes, so every call needs a timeout.
+# A request has hung for about 14 minutes, so every call needs a timeout. The SDK also hands it to the server as
+# its deadline, which then answers 504 DEADLINE_EXCEEDED just before it.
 REQUEST_TIMEOUT_S = 180
+# A model with another one after it in the list gives up sooner. On a busy morning (2026-12-15) gemini-3.8-flash
+# ran into the 180 s deadline on every pass of a 5 min window, and flash-lite then answered in 8-10 s; successful
+# calls on such a window took 50-70 s. The last model keeps the full timeout, since nothing comes after it.
+EARLY_MODEL_TIMEOUT_S = 120
 RETRY_WAIT_S = 62
 # 503 "high demand" often clears within seconds, so retry the same model a little first.
 RETRIES_ON_503 = 2
@@ -97,6 +102,10 @@ class Gemini:
         self.models = models or MODELS
         self.calls: list[dict] = []
 
+    def timeout_s(self, model: str) -> int:
+        """The full timeout for the last model in the list; a shorter one while there's still another to try."""
+        return REQUEST_TIMEOUT_S if model == self.models[-1] else EARLY_MODEL_TIMEOUT_S
+
     def upload(self, path: Path) -> types.File:
         """Upload a video and wait until Gemini can read it."""
         f = self.client.files.upload(file=str(path))
@@ -119,11 +128,12 @@ class Gemini:
     def generate(self, video: types.Part | list[types.Part], prompt: str, schema: type[BaseModel] = Breakdown,
                  times: str = prompts.TIMES) -> Result:
         """One request, with model fallback. Returns the parsed JSON."""
-        config = types.GenerateContentConfig(
-            response_mime_type="application/json",
-            response_schema=schema,
-            http_options=types.HttpOptions(timeout=REQUEST_TIMEOUT_S * 1000),
-        )
+        def config_for(model):
+            return types.GenerateContentConfig(
+                response_mime_type="application/json",
+                response_schema=schema,
+                http_options=types.HttpOptions(timeout=self.timeout_s(model) * 1000),
+            )
         videos = video if isinstance(video, list) else [video]
         contents = types.Content(role="user", parts=[*videos, types.Part(text=prompts.build(prompt, times))])
         failures = []
@@ -141,7 +151,8 @@ class Gemini:
                     _pace(model)
                     t0 = time.time()
                     try:
-                        r = self.client.models.generate_content(model=model, contents=contents, config=config)
+                        r = self.client.models.generate_content(model=model, contents=contents,
+                                                                config=config_for(model))
                     except errors.APIError as e:
                         took = round(time.time() - t0, 1)
                         failures.append(f"{model}: {e.code} {e.status} after {took:.0f} s")
@@ -167,7 +178,7 @@ class Gemini:
                     except Exception as e:  # noqa: BLE001 - timeouts come from the HTTP layer
                         if "timeout" not in type(e).__name__.lower() and "timed out" not in str(e).lower():
                             raise
-                        failures.append(f"{model}: timed out after {REQUEST_TIMEOUT_S} s")
+                        failures.append(f"{model}: timed out after {self.timeout_s(model)} s")
                         self.calls.append({"model": model, "ok": False, "error": "timeout",
                                            "seconds": round(time.time() - t0, 1)})
                         break

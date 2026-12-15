@@ -97,6 +97,25 @@ def test_failed_attempts_say_how_long_they_took(monkeypatch):
     assert g.calls[1]["ok"] and g.calls[1]["seconds"] == 5.0
 
 
+def test_models_with_a_fallback_get_a_shorter_timeout(monkeypatch):
+    """A busy model hands over sooner; the last one, with nothing after it, keeps the full timeout."""
+    timeouts = []
+
+    class Recording(FakeModels):
+        def generate_content(self, model, contents, config):
+            timeouts.append((model, config.http_options.timeout))
+            return super().generate_content(model, contents, config)
+
+    g = _gemini([], monkeypatch)
+    g.client.models = Recording([504, 504])
+    assert g.generate(VIDEO, "p").model == "gemini-3.5-flash-lite"
+    assert timeouts == [("gemini-4-hydrogen", gc.EARLY_MODEL_TIMEOUT_S * 1000),
+                        ("gemini-3.8-flash", gc.EARLY_MODEL_TIMEOUT_S * 1000),
+                        ("gemini-3.5-flash-lite", gc.REQUEST_TIMEOUT_S * 1000)]
+    assert gc.EARLY_MODEL_TIMEOUT_S < gc.REQUEST_TIMEOUT_S
+    assert gc.Gemini(key="test", models=["only-one"]).timeout_s("only-one") == gc.REQUEST_TIMEOUT_S
+
+
 def test_other_errors_are_raised(monkeypatch):
     g = _gemini([400], monkeypatch)
     with pytest.raises(gc.errors.APIError):
