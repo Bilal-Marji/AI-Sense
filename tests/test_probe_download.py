@@ -95,3 +95,45 @@ def test_s2_broken_link_asks_for_file(tmp_path):
 def test_probe_failure_is_reported_not_raised():
     info = probe("https://www.youtube.com/watch?v=xxxxxxxxxxx")
     assert info.error and info.duration is None
+
+
+@pytest.fixture
+def silent_clip(clip_30fps, tmp_path):
+    path = tmp_path / "silent.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(clip_30fps), "-an", "-c:v", "copy", str(path)], check=True)
+    return path
+
+
+def _fake_routes(monkeypatch, clips):
+    """Each yt-dlp route in turn 'downloads' the next clip (None = that route failed)."""
+    import shutil as sh
+    from video_bridge import download as dl
+    queue = list(clips)
+
+    def fake(url, out_dir, start, end, browser, audio=False):
+        clip = queue.pop(0) if queue else None
+        if clip is None:
+            return None, "blocked"
+        dst = out_dir / "source_1080.mp4"
+        sh.copy(clip, dst)
+        return dst, None
+
+    monkeypatch.setattr(dl, "_ytdlp", fake)
+    monkeypatch.setattr(dl, "_updated", True)
+    monkeypatch.setattr(dl, "_browsers", lambda: ("firefox", "edge"))
+    monkeypatch.delenv("COBALT_URL", raising=False)
+    monkeypatch.delenv("VIDEO_BRIDGE_COOKIES", raising=False)
+
+
+def test_soundless_download_tries_cookies_for_sound(monkeypatch, tmp_path, silent_clip, clip_30fps):
+    """E1: logged-out Instagram gave video only; the next route (browser cookies) gets the sound."""
+    _fake_routes(monkeypatch, [silent_clip, clip_30fps])
+    got = download("https://www.instagram.com/reel/x/", tmp_path / "media")
+    assert got.has_audio and got.method == "yt-dlp with firefox cookies"
+    assert "yt-dlp: video only, no sound" in got.attempts
+
+
+def test_soundless_copy_is_used_when_nothing_better(monkeypatch, tmp_path, silent_clip):
+    _fake_routes(monkeypatch, [silent_clip, None, None])
+    got = download("https://www.instagram.com/reel/x/", tmp_path / "media")
+    assert not got.has_audio and got.method == "yt-dlp (no sound)" and got.video_1080.exists()

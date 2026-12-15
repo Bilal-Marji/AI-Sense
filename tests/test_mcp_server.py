@@ -17,7 +17,7 @@ def _text(result):
 
 def test_s9_tools_list_and_run(clip_30fps, tmp_path):
     params = StdioServerParameters(command=sys.executable, args=["-m", "video_bridge.mcp_server"],
-                                   env={"VIDEO_BRIDGE_HOME": str(tmp_path)})
+                                   env={"VIDEO_BRIDGE_HOME": str(tmp_path), "VIDEO_BRIDGE_WAIT_S": "600"})
 
     async def main():
         async with Client(params, read_timeout_seconds=600) as client:
@@ -54,7 +54,7 @@ def test_e3_queue_runs_when_the_server_starts(clip_30fps, tmp_path):
     (home / "video-bridge-queue.jsonl").write_text(
         json.dumps({"source": str(clip_30fps), "request": "queued test", "local": True}) + "\n", encoding="utf-8")
     params = StdioServerParameters(command=sys.executable, args=["-m", "video_bridge.mcp_server"],
-                                   env={"VIDEO_BRIDGE_HOME": str(home)})
+                                   env={"VIDEO_BRIDGE_HOME": str(home), "VIDEO_BRIDGE_WAIT_S": "600"})
 
     async def main():
         async with Client(params, read_timeout_seconds=600) as client:
@@ -106,3 +106,27 @@ def test_wait_follows_the_client_timeout(monkeypatch):
     assert mcp_server._wait_s() == 45
     monkeypatch.setenv("MCP_TOOL_TIMEOUT", "600000")
     assert mcp_server._wait_s() == 100
+
+
+def test_analyze_waits_for_the_queue_instead_of_running_twice(clip_30fps, tmp_path):
+    """E3: the user asks about a queued video while the restarted server is still analyzing it."""
+    home = tmp_path / "home"
+    home.mkdir()
+    (home / "video-bridge-queue.jsonl").write_text(
+        json.dumps({"source": str(clip_30fps), "request": "queued test", "local": True}) + "\n", encoding="utf-8")
+    params = StdioServerParameters(command=sys.executable, args=["-m", "video_bridge.mcp_server"],
+                                   env={"VIDEO_BRIDGE_HOME": str(home), "VIDEO_BRIDGE_WAIT_S": "600"})
+
+    async def main():
+        async with Client(params, read_timeout_seconds=600) as client:
+            for _ in range(100):  # wait until the queue has started on it
+                if json.loads(_text(await client.call_tool("queue_status", {})))["processing_now"]:
+                    break
+                await anyio.sleep(0.1)
+            res = json.loads(_text(await client.call_tool(
+                "analyze", {"source": str(clip_30fps), "request": "asked again", "local": True})))
+            assert res["status"] == "ok" and res.get("from_queue"), res
+            queued = json.loads((home / "results.jsonl").read_text(encoding="utf-8").splitlines()[-1])
+            assert res["folder"] == queued["folder"]
+
+    anyio.run(main)

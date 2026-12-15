@@ -57,3 +57,11 @@ def test_track_follows_the_square(fast_move):
     step = 850 / 0.3 / FPS  # about 94 px a frame
     assert np.median([r["region"]["move_px"][0] for r in moving]) == pytest.approx(step, rel=0.25)
     assert all(abs(r["camera_px"][0]) < 2 for r in rows[1:])  # the camera doesn't move
+
+
+def test_back_to_back_cut_frames_are_one_event():
+    """E3: a blur whip marked every frame as a cut (59 'cuts' for 9 shots)."""
+    from video_bridge.local.motion import cut_runs
+    runs = cut_runs([1.0, 3.63, 3.67, 3.7, 3.73, 3.77, 3.8, 3.83, 4.0, 4.03, 7.77, 7.8])
+    assert [r["start"] for r in runs] == [1.0, 3.63, 4.0, 7.77]
+    assert runs[1] == {"start": 3.63, "end": 3.83, "frames": 7}

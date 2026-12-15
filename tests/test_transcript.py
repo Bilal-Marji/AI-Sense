@@ -78,3 +78,23 @@ def test_s11_transcript(tutorial, tmp_path):
     spoken = [w for w in close["windows"] if "spoken step" in w["why"]]
     assert spoken and any(w["start"] <= 40.6 <= w["end"] for w in spoken), close["windows"]
     assert "transcript.json" in (tmp_path / "MANIFEST.md").read_text(encoding="utf-8")
+
+
+def test_whisper_loads_from_disk_without_asking_online(monkeypatch, tmp_path):
+    """S12: a private run must not contact huggingface.co when the model is already downloaded."""
+    import faster_whisper
+    from video_bridge.local import transcript
+    calls = []
+
+    class Stop(Exception):
+        pass
+
+    class FakeModel:
+        def __init__(self, name, **kw):
+            calls.append(kw.get("local_files_only", False))
+            raise Stop
+
+    monkeypatch.setattr(faster_whisper, "WhisperModel", FakeModel)
+    with pytest.raises(Stop):
+        transcript.transcribe(tmp_path / "none.wav", model="small")
+    assert calls[0] is True, "the first try must be offline"

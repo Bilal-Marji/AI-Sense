@@ -34,6 +34,9 @@ _queue_thread = None
 _jobs = {}
 _jobs_lock = threading.Lock()
 KEEP_DONE_JOBS_S = 3600
+# What the queue is analyzing right now (queue key -> Event set when it's done), so analyze() on the same video
+# waits for that run instead of starting a second one.
+_queue_running = {}
 MAX_WAIT_S = 100.0
 
 
@@ -99,6 +102,12 @@ def _run_job(job, source, request, start, end, local, moments):
 def _analyze_now(source, request, start, end, local, moments):
     from video_bridge import queue
     from video_bridge.pipeline import analyze as run
+    if (busy := _queue_running.get(_queue_key(source, start, end, local))) and not moments:
+        busy.wait()
+        for _ in range(20):  # the queue writes its result line just after the run ends
+            if queue.find_result(source, start, end, local):
+                break
+            time.sleep(0.5)
     done = queue.find_result(source, start, end, local)
     if done and not moments:
         # Already analyzed from the queue while the user was away.
@@ -221,15 +230,40 @@ def _clean_old_folders():
             pass
 
 
+def _queue_key(source, start, end, local):
+    from video_bridge import queue
+    return json.dumps(queue._key({"source": source, "start": start, "end": end, "local": local}))
+
+
+def _queued_analyze(source, request, start, end, local=False):
+    from video_bridge.pipeline import analyze as run
+    key = _queue_key(source, start, end, local)
+    _queue_running.setdefault(key, threading.Event())
+    try:
+        return run(source, request, start, end, local=local)
+    finally:
+        if ev := _queue_running.pop(key, None):
+            ev.set()
+
+
 def _start_queue():
     """Work through requests saved while the PC was off, in the background."""
     global _queue_thread
-    import threading
     from video_bridge import queue
-    if queue.pending():
+    if waiting := queue.pending():
+        # Registered before the thread starts, so an analyze() of a queued video always finds it here.
+        for _, item in waiting:
+            _queue_running.setdefault(_queue_key(item["source"], item.get("start"), item.get("end"),
+                                                 bool(item.get("local"))), threading.Event())
+
         def work():
-            cloud.wait_ready()
-            queue.process(log=lambda m: print(m, file=sys.stderr))
+            try:
+                cloud.wait_ready()
+                queue.process(analyze=_queued_analyze, log=lambda m: print(m, file=sys.stderr))
+            finally:
+                for key in list(_queue_running):  # anything not processed here (another server has the lock)
+                    if ev := _queue_running.pop(key, None):
+                        ev.set()
         _queue_thread = threading.Thread(target=work, daemon=True, name="video-bridge-queue")
         _queue_thread.start()
 

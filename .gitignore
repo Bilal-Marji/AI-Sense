@@ -1,5 +1,6 @@
 # Private build doc
 plan.md
+HANDOFF.md
 
 # Secrets
 .env

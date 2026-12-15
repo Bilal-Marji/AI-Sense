@@ -68,3 +68,14 @@ def test_s7_parallel_run(tmp_path):
     print(f"total {total:.0f}s; PC side {pc_side:.0f}s, Gemini side {gemini_side:.0f}s, one by one {one_by_one:.0f}s")
     assert total <= max(pc_side, gemini_side) + 20  # close to the slower side
     assert total < 0.7 * one_by_one  # not the sum
+
+
+def test_video_without_sound_says_so(clip_30fps, tmp_path):
+    import subprocess
+    silent = tmp_path / "silent.mp4"
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-i", str(clip_30fps), "-an", "-c:v", "copy", str(silent)], check=True)
+    res = analyze(str(silent), "test", local=True, out_dir=tmp_path / "out")
+    assert res["status"] == "ok" and res["no_sound"]
+    assert any(w.startswith("No sound:") for w in res["warnings"])
+    assert not any("failed" in w for w in res["warnings"]), res["warnings"]
+    assert (tmp_path / "out" / "scenes.json").exists() and not (tmp_path / "out" / "beats.json").exists()

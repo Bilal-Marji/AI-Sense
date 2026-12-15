@@ -21,7 +21,8 @@ FILE_NOTES = {
     "loudness.json": "Loudness in dBFS every 0.1 s.",
     "scenes.json": "Scene cuts.",
     "transcript.json": "What is said, with segment and word times; 'steps' are spoken instructions (close-up moments).",
-    "motion.json": "Motion speed over time, spikes (fast moves; 'major' ones are close-up candidates) and cuts.",
+    "motion.json": ("Motion speed over time, spikes (fast moves; 'major' ones are close-up candidates), cuts, and "
+                    "'transitions': spans of several changed frames in a row (whips, flashes, glitches)."),
     "frames/": "Contact sheets: numbered, timestamped thumbnails. overview_index.json lists every frame.",
     "closeups.json": "Close-up windows: why each was picked, every frame (frames/closeups/) and motion tracking.",
     "gemini_closeup.json": "Gemini at 24 fps on each close-up window: frame-by-frame motion, easing, sync.",
@@ -56,8 +57,11 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
             t = time.time()
             got = download(source, out / "media", start, end)
             run["steps"]["download"] = round(time.time() - t, 1)
-            run["download"] = {"method": got.method, "offset": got.offset,
+            run["download"] = {"method": got.method, "offset": got.offset, "has_audio": got.has_audio,
                                "video_1080": str(got.video_1080), "video_720": str(got.video_720)}
+            if not got.has_audio:
+                run["no_sound"] = True
+                run["warnings"].append(NO_SOUND_NOTE)
         except NeedLocalFile as e:
             if gem:
                 # Gemini is reading the YouTube link itself, so its half of the analysis can still come back.
@@ -69,15 +73,18 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
 
         if mode == modes.FULL and not gem:
             gem["pass1"] = gemini_pool.submit(_timed, _pass1_upload, got.video_720, out, got.offset)
-            gem["audio"] = gemini_pool.submit(_timed, _audio, got.video_720, out, got.offset)
+            if got.has_audio:  # nothing to listen to otherwise; save the request
+                gem["audio"] = gemini_pool.submit(_timed, _audio, got.video_720, out, got.offset)
 
         # The PC side runs in separate processes so the measuring jobs really run side by side.
         dur = info.duration or 60
         with ProcessPoolExecutor(max_workers=5) as pc:
-            local_jobs = {
+            local_jobs = {} if not got.has_audio else {
                 # Submitted first: on a CPU it's the slowest job.
                 "transcript": pc.submit(_timed, _transcript, got.video_1080, out, got.offset),
                 "beats": pc.submit(_timed, _beats, got.video_1080, out, got.offset),
+            }
+            local_jobs |= {
                 "scenes": pc.submit(_timed, _scenes, got.video_720, out, got.offset),
                 "motion": pc.submit(_timed, _motion, got.video_720, out, got.offset),
                 "frames": pc.submit(_timed, _overview, got.video_1080, out, got.offset, dur),
@@ -108,9 +115,21 @@ def analyze(source: str, request: str = "", start=None, end=None, local: bool = 
     (out / "mode.txt").write_text(mode)
     (out / "run.json").write_text(json.dumps(run, indent=1))
     _manifest(out, run)
-    return {"status": "ok", "folder": str(out), "mode": mode, "bpm": sheet["bpm"], "labels": sheet["labels"],
-            "seconds": run["steps"], "warnings": run["warnings"],
-            "note": modes.LOCAL_ONLY_NOTE if mode == modes.LOCAL_ONLY else None}
+    res = {"status": "ok", "folder": str(out), "mode": mode, "bpm": sheet["bpm"], "labels": sheet["labels"],
+           "seconds": run["steps"], "warnings": run["warnings"],
+           "note": modes.LOCAL_ONLY_NOTE if mode == modes.LOCAL_ONLY else None}
+    if not got.has_audio:
+        res["no_sound"] = True
+    return res
+
+
+NO_SOUND_NOTE = (
+    "No sound: this copy of the video has no audio track (Instagram often serves logged-out downloads "
+    "video only), so there is no beat, onset, loudness or transcript data and Gemini heard nothing. "
+    "Visual cuts and motion are still measured. Don't describe or time anything to the music. If the sound "
+    "matters, ask the user for the file with sound (a saved copy or a screen recording with audio), or for the "
+    "song itself to measure with measure_track."
+)
 
 
 GEMINI_ONLY_NOTE = (

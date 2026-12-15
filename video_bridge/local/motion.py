@@ -23,6 +23,8 @@ MAJOR_PER_MINUTE = 2
 TRACK_WIDTH = 480
 # A pixel has "changed" when it moves by more than this (0-255).
 CHANGE_LEVEL = 20
+# Unexplained frames closer together than this belong to one cut or transition (2 skipped frames at 30 fps).
+RUN_GAP_S = 0.12
 
 
 def motion_curve(video: Path, start: float | None = None, end: float | None = None, offset: float = 0.0) -> list[dict]:
@@ -130,11 +132,26 @@ def track(video: Path, start: float, end: float, offset: float = 0.0) -> list[di
 
 def write_motion(video: Path, out_dir: Path, offset: float = 0.0) -> dict:
     curve = motion_curve(video, offset=offset)
+    runs = cut_runs([p["t"] for p in curve if p.get("cut")])
     data = {"units": "speed in frame widths per second", "spikes": spikes(curve),
-            "cuts": [p["t"] for p in curve if p.get("cut")], "curve": curve}
+            "cuts": [r["start"] for r in runs],
+            # Several unexplained frames in a row: a whip, flash or glitch transition rather than a hard cut.
+            "transitions": [r for r in runs if r["frames"] > 1], "curve": curve}
     Path(out_dir).mkdir(parents=True, exist_ok=True)
     Path(out_dir, "motion.json").write_text(json.dumps(data, indent=1))
     return data
+
+
+def cut_runs(times: list[float], max_gap: float = RUN_GAP_S) -> list[dict]:
+    """Frames in a row that motion can't explain are one event (a blur whip or flash marks every frame of it)."""
+    runs = []
+    for t in times:
+        if runs and t - runs[-1]["end"] <= max_gap:
+            runs[-1]["end"] = t
+            runs[-1]["frames"] += 1
+        else:
+            runs.append({"start": t, "end": t, "frames": 1})
+    return runs
 
 
 def _track_points(a, b, pts, n_grid):

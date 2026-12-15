@@ -32,6 +32,8 @@ class Downloaded:
     offset: float
     method: str
     attempts: list[str] = field(default_factory=list)
+    # False when the only copy we could get has no sound (Instagram often serves logged-out visitors video only).
+    has_audio: bool = True
 
 
 def download(source: str, out_dir: Path, start: float | None = None, end: float | None = None) -> Downloaded:
@@ -49,7 +51,7 @@ def download(source: str, out_dir: Path, start: float | None = None, end: float 
         src = Path(source).expanduser()
         if start is not None:
             src = _cut(ffmpeg, src, out_dir / "source_1080.mp4", start, end)
-        return Downloaded(src, _make_720(ffmpeg, src, out_dir), start or 0.0, "local file")
+        return Downloaded(src, _make_720(ffmpeg, src, out_dir), start or 0.0, "local file", has_audio=has_audio(src))
 
     attempts: list[str] = []
     path, method = _fetch(source, out_dir, start, end, attempts)
@@ -61,7 +63,8 @@ def download(source: str, out_dir: Path, start: float | None = None, end: float 
         )
     if method == "cobalt" and start is not None:
         path = _cut(ffmpeg, path, out_dir / "source_1080.mp4", start, end)
-    return Downloaded(path, _make_720(ffmpeg, path, out_dir), start or 0.0, method, attempts)
+    return Downloaded(path, _make_720(ffmpeg, path, out_dir), start or 0.0, method, attempts,
+                      has_audio=has_audio(path))
 
 
 def download_audio(source: str, out_dir: Path) -> Path:
@@ -83,6 +86,7 @@ def _fetch(url, out_dir, start, end, attempts, audio=False):
     if cookie_file := os.environ.get("VIDEO_BRIDGE_COOKIES"):
         routes.append(("yt-dlp with cookies.txt", Path(cookie_file)))
     routes += [(f"yt-dlp with {b} cookies", b) for b in _browsers()]
+    silent = None  # a copy without sound, kept in case no route gets one with sound
     for name, browser in routes:
         path, err = _ytdlp(url, out_dir, start, end, browser, audio)
         if path is None and not _updated:
@@ -91,6 +95,12 @@ def _fetch(url, out_dir, start, end, attempts, audio=False):
             attempts.append(f"{name}: {err} (updating yt-dlp and retrying)")
             _update_ytdlp()
             path, err = _ytdlp(url, out_dir, start, end, browser, audio)
+        if path and not audio and not has_audio(path):
+            # Logged-out Instagram often gives video only; a logged-in browser may get the sound.
+            attempts.append(f"{name}: video only, no sound")
+            if silent is None:
+                silent = (path.replace(path.with_name("source_1080_silent" + path.suffix)), name)
+            continue
         if path:
             attempts.append(f"{name}: ok")
             return path, name
@@ -106,7 +116,19 @@ def _fetch(url, out_dir, start, end, attempts, audio=False):
             attempts.append(f"cobalt: {e}")
     else:
         attempts.append("cobalt: skipped (COBALT_URL not set)")
+    if silent:
+        return silent[0], silent[1] + " (no sound)"
     return None, None
+
+
+def has_audio(path: Path) -> bool:
+    """Whether the file has a sound track (True if ffprobe isn't there to say)."""
+    ffprobe = shutil.which("ffprobe")
+    if not ffprobe:
+        return True
+    proc = subprocess.run([ffprobe, "-v", "error", "-select_streams", "a", "-show_entries", "stream=index",
+                           "-of", "csv=p=0", str(path)], capture_output=True, text=True)
+    return proc.returncode != 0 or bool(proc.stdout.strip())
 
 
 def _ytdlp(url, out_dir, start, end, browser: str | Path | None, audio=False):

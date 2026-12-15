@@ -34,7 +34,12 @@ def transcribe(media: Path, offset: float = 0.0, model: str | None = None) -> di
 
     gpu = ctranslate2.get_cuda_device_count() > 0
     name = model or os.environ.get("VIDEO_BRIDGE_WHISPER_MODEL") or (DEFAULT_MODEL_GPU if gpu else DEFAULT_MODEL_CPU)
-    w = WhisperModel(name, device="cuda" if gpu else "cpu", compute_type="float16" if gpu else "int8")
+    opts = dict(device="cuda" if gpu else "cpu", compute_type="float16" if gpu else "int8")
+    try:
+        # Use the copy on disk without asking huggingface.co for a newer one: local-only runs stay offline.
+        w = WhisperModel(name, local_files_only=True, **opts)
+    except Exception:
+        w = WhisperModel(name, **opts)  # first use: download the model (public weights; nothing is sent)
     y = load_audio(media)
     y = librosa.resample(y, orig_sr=22050, target_sr=SR)
     # vad_filter skips music and silence, which is both faster and stops Whisper inventing words there.
