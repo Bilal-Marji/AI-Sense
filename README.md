@@ -86,11 +86,34 @@ Instagram sometimes needs you to be logged in to it in Firefox (or set `VIDEO_BR
 | `ask_gemini` | A follow-up question to Gemini about a few seconds of the video |
 | `measure_track` | BPM, beats, hits and loudness of your own music |
 | `queue_status` | What's waiting in the queue and what finished |
+| `read_result` | Claude chat only: a file from the analysis, since chat can't open files on the PC |
 | `doctor` | Setup checks and a test call |
 
 ## Local-only mode
 
 For private videos, or with no Gemini key. Nothing is uploaded. Claude still gets the transcript, beats, hits, loudness, cuts, motion and every frame, but no description of the music or sound design, and it says so instead of guessing. Say the video is private, or ask Claude not to upload it.
+
+## Claude chat on your phone
+
+The regular Claude chat (claude.ai and the Claude app) can use Video Bridge too, as a custom connector. The work still runs on your PC, so the PC has to be on. A free Tailscale Funnel gives the PC a fixed https address without opening a port on your router, and a passphrase only you know keeps everyone else out.
+
+1. **Passphrase.** In `.env`, set `VIDEO_BRIDGE_PASSPHRASE` to something long (at least 12 characters; a few random words works). You'll type it once when connecting Claude. Five wrong tries lock the login for 15 minutes.
+2. **Tunnel.** Install [Tailscale](https://tailscale.com/download), sign in, then run:
+   ```
+   tailscale funnel --bg 8765
+   ```
+   The first time, it gives you a link to turn on Funnel for your account. It prints the address, like `https://your-pc.your-tailnet.ts.net`. Put that in `.env` as `VIDEO_BRIDGE_PUBLIC_URL`.
+3. **Server.** Start it from the repo folder (and leave it running):
+   ```
+   .venv\Scripts\python -m video_bridge.remote
+   ```
+4. **Connect Claude.** In claude.ai, Settings > Connectors > Add custom connector, with the URL `https://your-pc.your-tailnet.ts.net/mcp`. A Video Bridge page opens and asks for the passphrase. The connector then works in every chat, on every device.
+5. **Skill.** Upload `dist/video-bridge-chat-skill.zip` in claude.ai under Settings > Capabilities > Skills. Build it with:
+   ```
+   powershell Compress-Archive -Path chat-skill\video-bridge -DestinationPath dist\video-bridge-chat-skill.zip -Force
+   ```
+
+In chat, results come back inside the replies (the cue sheet and contact sheets first; `read_result` for the transcript, beats and the rest), and `measure_track` takes a link to the song. The connector only accepts web links, and only reads Video Bridge's own analysis folders. Anyone who has your passphrase can make your PC download videos and spend your Gemini quota, so keep it private. Clients and tokens (hashed) are kept in `~/.video-bridge/remote_auth.json`; delete it to log every device out.
 
 ## When your PC is off
 

@@ -26,6 +26,7 @@ dev = ["pytest", "pip-licenses"]
 
 [project.scripts]
 video-bridge-mcp = "video_bridge.mcp_server:main"
+video-bridge-remote = "video_bridge.remote:main"
 video-bridge-queue = "video_bridge.queue:main"
 video-bridge-doctor = "video_bridge.doctor:main"
 

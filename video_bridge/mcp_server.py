@@ -1,5 +1,6 @@
 """MCP tools."""
 
+import functools
 import json
 import os
 import shutil
@@ -10,6 +11,7 @@ import time
 from pathlib import Path
 
 from mcp.server.mcpserver import Image, MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
 from video_bridge import cloud
 
@@ -21,6 +23,20 @@ INSTRUCTIONS = (
 )
 
 server = MCPServer("video-bridge", instructions=INSTRUCTIONS)
+
+
+def explained(fn):
+    """Let Claude read why a tool failed. The SDK shows only "Error executing tool <name>" for an exception that
+    isn't a ToolError, which leaves Claude guessing (a cleaned-up folder, a blocked site, setup still running)."""
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        try:
+            return fn(*args, **kwargs)
+        except ToolError:
+            raise
+        except Exception as e:
+            raise ToolError(f"{type(e).__name__}: {e}") from e
+    return wrapper
 
 # Analysis folders are temporary; ones older than this are deleted when the server starts.
 KEEP_FOLDERS_S = 2 * 24 * 3600
@@ -54,6 +70,7 @@ def _wait_s():
 
 
 @server.tool()
+@explained
 def analyze(source: str, request: str = "", start: str | None = None, end: str | None = None,
             local: bool = False, moments: list[str] | None = None) -> str:
     """Watch and listen to a video. Use it on any video link (YouTube, Instagram Reel, TikTok) or local video
@@ -125,6 +142,7 @@ def _analyze_now(source, request, start, end, local, moments):
 
 
 @server.tool()
+@explained
 def frames(start: str, end: str, fps: float | None = None, folder: str | None = None) -> list:
     """Look closer at any moment of the analyzed video: every frame of start-end (or `fps` frames a second),
     as numbered, timestamped contact sheets. Times are in the original video's time (seconds or mm:ss).
@@ -141,6 +159,7 @@ def frames(start: str, end: str, fps: float | None = None, folder: str | None = 
 
 
 @server.tool()
+@explained
 def measure_track(path: str) -> str:
     """Measure the user's own music (or any audio/video file): BPM, every beat, every hit (onset) with its
     strength, and loudness over time. Use it to time a build (Blender, Resolve) to the user's track."""
@@ -155,6 +174,7 @@ def measure_track(path: str) -> str:
 
 
 @server.tool()
+@explained
 def ask_gemini(start: str, end: str, question: str, fps: float = 24, folder: str | None = None) -> str:
     """Ask Gemini a follow-up question about one window of the analyzed video (what is seen or heard there).
     Keep windows short (a few seconds) for frame-level detail. Times in the original video's time."""
@@ -166,6 +186,7 @@ def ask_gemini(start: str, end: str, question: str, fps: float = 24, folder: str
 
 
 @server.tool()
+@explained
 def queue_status() -> str:
     """What's waiting in the queue (requests saved while the PC was off) and what finished recently.
     Queued videos are analyzed automatically when the PC is on; analyze() on the same link then returns
@@ -183,6 +204,7 @@ def queue_status() -> str:
 
 
 @server.tool()
+@explained
 def doctor(test_call: bool = True) -> str:
     """Check the setup: Python, ffmpeg, yt-dlp, the Gemini key, and a tiny test call to Gemini. Run it on first
     use and walk the user through anything listed under "todo"."""
