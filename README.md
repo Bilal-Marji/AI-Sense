@@ -124,6 +124,42 @@ The regular Claude chat (claude.ai and the Claude app) can use Video Bridge too,
 
 In chat, results come back inside the replies (the cue sheet and contact sheets first; `read_result` for the transcript, beats and the rest), and `measure_track` takes a link to the song. The connector only accepts web links, and only reads Video Bridge's own analysis folders. Tool calls are answered only from Anthropic's published addresses (claude.ai's servers make them, not your phone); the login page stays reachable from any browser, but only while you've opened logins. Anyone who has your passphrase and your authenticator could make your PC download videos and spend your Gemini quota, so keep both private. Clients and tokens (hashed) are kept in `~/.video-bridge/remote_auth.json`; delete it to log every device out. If you ever need to log in again (a new device's claude.ai session, or after 90 days unused), run `open-login` first.
 
+### Optional: run it only while the Claude app is open
+
+`tools/tailscale-watcher` is a small Windows program (written in Rust, about 0.1 MB of RAM) that keeps Tailscale and the server off until you open the Claude desktop app:
+
+- **Claude opens:** it starts the Tailscale service, closes Tailscale's tray app, and starts the server with no window. The server's output goes to `server.log` beside the watcher (the run before it in `server.log.1`).
+- **Claude closes:** a couple of seconds later it stops the server, then Tailscale. If the watcher itself is closed, the server stops with it.
+- **The server crashes while Claude is open:** it's started again after a minute.
+
+The catch: the phone connector then only works while the Claude app is open on your PC, and closing the app stops any analysis that is still running. Logins are kept in `~/.video-bridge/remote_auth.json`, so a short stop doesn't log claude.ai out. claude.ai renews its access about once an hour, though, and if the server was off when that was due, it may not renew by itself; if the connector fails after the PC's Claude app was closed for a while, run `open-login` and reconnect it under Settings > Connectors.
+
+1. **Build it.** Install Rust from [rustup.rs](https://rustup.rs), then:
+   ```
+   cd tools\tailscale-watcher
+   cargo build --release
+   ```
+   That makes `target\release\tailscale-watcher.exe`. Copy it somewhere it can stay (a running exe can't be rebuilt in place), for example `%USERPROFILE%\Tools\tailscale-watcher\`.
+2. **Let it start and stop Tailscale.** A normal account can't start or stop services, so give yours that right for the Tailscale service only. In a normal terminal, run `whoami /user` and copy your SID (the `S-1-5-21-...` part). Then in a terminal opened with **Run as administrator**:
+   ```
+   tailscale set --unattended
+   sc.exe config Tailscale start= demand
+   $sid = "S-1-5-21-..."   # yours, from whoami /user
+   $sd = (sc.exe sdshow Tailscale | Where-Object { $_ }) -join ''
+   $ace = "(A;;LCRPWPRC;;;$sid)"
+   $new = if ($sd -match 'S:') { $sd -replace 'S:', "${ace}S:" } else { $sd + $ace }
+   sc.exe sdset Tailscale $new
+   ```
+   `--unattended` keeps Tailscale connected without its tray app, `start= demand` stops Windows from starting it at boot, and the last lines allow your account to query, start and stop that one service. If Tailscale's installer put a `Tailscale` shortcut in the all-users Startup folder (`shell:common startup`), delete it so the tray app doesn't open at logon. Your Funnel setting is kept across stops and starts.
+3. **Start it at logon.** Put a shortcut to the exe in your Startup folder (Win+R, `shell:startup`). Add the repo's location to the shortcut's target:
+   ```
+   "%USERPROFILE%\Tools\tailscale-watcher\tailscale-watcher.exe" --repo "C:\path\to\AI-Sense"
+   ```
+   Without `--repo` it uses `VIDEO_BRIDGE_REPO`, or the first folder above the exe that has `.venv`, so the copy in `target\release` finds the repo by itself. With no repo found it only starts and stops Tailscale.
+4. **Try it** with any other program in Claude's place: `tailscale-watcher.exe --watch notepad.exe`. Opening Notepad should start the server (check `server.log`, and that no window appears); closing it should stop the server and Tailscale.
+
+To undo it: delete the shortcut, run `sc.exe config Tailscale start= auto` as administrator, and start the server yourself again as in step 4 above.
+
 ## When your PC is off
 
 The tools run on your PC, so Claude on your PC can't watch anything while it's off. From your phone you can use a **Claude Code cloud session** on this repository instead (claude.ai/code, or the Claude app):
@@ -165,6 +201,7 @@ A 5-minute clip at 1 fps is about 32K tokens and takes about 45 s to upload and 
 .venv\Scripts\pip install -e .[dev]
 .venv\Scripts\python -m pytest              # offline tests
 set VB_LIVE=1 && .venv\Scripts\python -m pytest   # also the live tests (network and Gemini quota)
+cd tools\tailscale-watcher && cargo clippy --release   # the optional watcher
 ```
 
 ## License

@@ -100,5 +100,6 @@ Python packages Video Bridge installs, made with pip-licenses from a clean envir
 | Whisper model weights (faster-whisper "small", converted by Systran) | MIT | Downloaded from Hugging Face on first use. |
 | demucs (optional `stems` extra) | MIT | Not installed by default. |
 | cobalt | AGPL-3.0 | Only called over HTTP when the user runs their own instance and sets `COBALT_URL`. No code is copied. |
+| windows-sys 0.59 and its windows-targets crates (Rust, for `tools/tailscale-watcher`) | MIT OR Apache-2.0 | Compiled into the optional watcher when you build it yourself. |
 
 The Gemini API is a Google service with its own terms (see the README).
